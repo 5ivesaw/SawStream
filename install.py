@@ -93,7 +93,7 @@ def main():
     if not python.exists():
         run(sys.executable, "-m", "venv", env)
     source = ["-e", Path(__file__).resolve().parent] if "--local" in sys.argv else [ARCHIVE]
-    run(python, "-m", "pip", "install", "--upgrade", *source)
+    run(python, "-m", "pip", "install", "--upgrade", "--force-reinstall", *source)
     launchers(scripts)
     run(python, "-m", "sawstream", "--doctor")
     print("Launch with sawstream or", python, "-m sawstream")

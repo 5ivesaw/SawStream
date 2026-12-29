@@ -1,6 +1,7 @@
 """Full-duplex mpv IPC on Windows. Keep reads independent of command writes."""
 
 import contextlib
+import ctypes
 
 import pywintypes
 import win32event
@@ -55,7 +56,7 @@ class NamedPipe:
 
     @pipe_errors()
     def shutdown(self, how):
-        win32file.CancelIoEx(self.handle, None)
+        ctypes.windll.kernel32.CancelIoEx(ctypes.c_void_p(int(self.handle)), None)
 
     @pipe_errors()
     def close(self):
