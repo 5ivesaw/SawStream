@@ -1,4 +1,4 @@
-from sawstream.app import main
+from sawstream.cli import main
 
 if __name__ == "__main__":
     main()

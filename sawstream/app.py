@@ -1,18 +1,18 @@
-import argparse
+import asyncio
 import os
 import random
 import re
-import shlex
 import subprocess
-import sys
 import threading
-import urllib.parse
+import time
+from concurrent.futures import Future
 from pathlib import Path
 
-import yt_dlp
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.worker import get_current_worker
+from rich.text import Text
 from textual.widgets import (
     Button,
     DataTable,
@@ -29,10 +29,14 @@ from sawstream import __version__
 from sawstream.artwork import (
     idle_artwork,
     mini_idle_artwork,
-    render_mini_thumbnail,
-    render_thumbnail,
 )
+from sawstream.background import background as _background
+from sawstream.desktop import DesktopPlayer, cover_uri, local_cover
+from sawstream.download import download
 from sawstream.engine import HeadlessMPV
+from sawstream.library import SavedMusic
+from sawstream.lyrics import active_line_at, fetch_lyrics, nudge_cached_offset
+from sawstream.music import choose_station, radio_tracks, track_from_video
 from sawstream.mirrors import (
     extract_media_in_process,
     fetch_anime_feed,
@@ -48,13 +52,10 @@ from sawstream.scraper import (
 )
 from sawstream.storage import (
     ANIME_DIR,
-    AUDIO_EXTS,
     MOVIE_DIR,
-    MUSIC_DIR,
     VIDEO_DIR,
-    cleanup_stale_partials,
-    ensure_dirs,
     extract_vid_id,
+    commit_partial_recording,
     find_offline_file,
     fmt_dur,
     is_url,
@@ -68,6 +69,7 @@ from sawstream.storage import (
     scan_offline_library,
     toggle_favorite,
 )
+from sawstream.targets import clean_dropped_text, resolve_local_drop, resolve_target
 from sawstream.visualizer import (
     STYLES as VIS_STYLES,
     THEMES as VIS_THEMES,
@@ -75,75 +77,9 @@ from sawstream.visualizer import (
     render_visualizer,
 )
 
-BANNER = r"""
- ███████╗ █████╗ ██╗    ██╗███████╗████████╗██████╗ ███████╗ █████╗ ███╗   ███╗
- ██╔════╝██╔══██╗██║    ██║██╔════╝╚══██╔══╝██╔══██╗██╔════╝██╔══██╗████╗ ████║
- ███████╗███████║██║ █╗ ██║███████╗   ██║   ██████╔╝█████╗  ███████║██╔████╔██║
- ╚════██║██╔══██║██║███╗██║╚════██║   ██║   ██╔══██╗██╔══╝  ██╔══██║██║╚██╔╝██║
- ███████║██║  ██║╚███╔███╔╝███████║   ██║   ██║  ██║███████╗██║  ██║██║ ╚═╝ ██║
- ╚══════╝╚═╝  ╚═╝ ╚══╝╚══╝ ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝
-"""
-
-EQ_BLOCKS = " ▁▂▃▄▅▆▇█"
-
-
-def venv_ytdlp_path() -> str:
-    cand = Path(sys.executable).parent / "yt-dlp"
-    return str(cand) if cand.exists() else "yt-dlp"
-
-
-def clean_dropped_text(raw: str) -> str:
-    """Cleans terminal drag-and-drop / pasted links & file paths (handles file:// and shell quotes)."""
-    s = (raw or "").strip()
-    if not s:
-        return ""
-    # Take first non-empty line if multi-line paste
-    first = next((ln.strip() for ln in s.splitlines() if ln.strip()), "")
-    if not first:
-        return ""
-    # Strip shell quoting Kitty/COSMIC adds on drag-and-drop
-    try:
-        parts = shlex.split(first)
-        if len(parts) == 1:
-            first = parts[0]
-    except ValueError:
-        first = first.strip("'\"")
-    if first.startswith("file://"):
-        first = urllib.parse.unquote(first[7:])
-    return first.strip()
-
-
-def resolve_local_drop(path_str: str) -> list[dict]:
-    """If user dropped a local audio file or folder, returns playable queue items."""
-    p = Path(path_str).expanduser()
-    if not p.exists():
-        return []
-    files = []
-    if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
-        files = [p]
-    elif p.is_dir():
-        files = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in AUDIO_EXTS)
-    out = []
-    for f in files:
-        m = re.search(r"\[([A-Za-z0-9_-]{11})\]", f.name)
-        vid = m.group(1) if m else ""
-        clean = re.sub(r"\s*\[[A-Za-z0-9_-]{11}\]$", "", f.stem)
-        out.append({
-            "id": vid,
-            "title": clean,
-            "author": f.parent.name or "Local File",
-            "duration": 0,
-            "thumbnail": "",
-            "webpage_url": "",
-            "local_path": str(f),
-        })
-    return out
-
-
 class SawStreamApp(App):
     CSS = """
     Screen { background: #000000; color: #e6edf3; }
-    #banner { color: #ff2e43; text-align: center; height: 7; margin: 0; padding: 0; }
     #status-bar { background: #141418; color: #8b949e; padding: 0 2; height: 1; border-bottom: solid #ff2e43; }
     TabbedContent { height: 1fr; }
     ContentSwitcher { background: #000000; }
@@ -152,16 +88,17 @@ class SawStreamApp(App):
     Underline > .underline--bar { color: #ff2e43; }
 
     /* Full Mode Deck */
-    #np-top { height: 18; margin: 1 1 0 1; }
-    #np-thumb { width: 40; height: 18; border: solid #ff2e43; background: #050507; padding: 0 1; }
-    #np-meta-box { width: 1fr; height: 18; border: solid #222228; background: #070709; padding: 1 2; margin-left: 1; }
+    #np-top { height: 13; margin: 1 1 0 1; }
+    #np-thumb { width: 28; height: 13; border: solid #ff2e43; background: #050507; padding: 0 1; }
+    #np-meta-box { width: 1fr; height: 13; border: solid #222228; background: #070709; padding: 1 2; margin-left: 1; }
     #np-title { color: #ffffff; text-style: bold; height: 2; }
     #np-author { color: #ff5566; height: 1; }
     #np-tech { color: #7d8590; height: 1; }
-    #np-eq { color: #ff2e43; height: 1; margin-top: 1; }
     #np-progress { margin-top: 1; width: 1fr; }
     #np-time { color: #e6edf3; height: 1; }
     #np-controls { height: 3; margin-top: 1; align: left middle; }
+    #np-controls Button { min-width: 5; padding: 0 1; margin-left: 0; margin-right: 1; }
+    #queue-header Button { min-width: 6; padding: 0 1; }
     #queue-header { height: 3; margin: 1 1 0 1; align: left middle; }
     #queue-label { color: #ff2e43; text-style: bold; width: 1fr; padding-top: 1; }
 
@@ -176,6 +113,7 @@ class SawStreamApp(App):
         background: #000000;
         padding: 0 1;
     }
+    #min-status { height: 1; padding: 0 2; color: #9ba3b0; }
     #min-quick-row {
         height: 3;
         background: #050508;
@@ -298,9 +236,12 @@ class SawStreamApp(App):
         ("r", "cycle_repeat", "Repeat"),
         ("z", "shuffle_queue", "Shuffle"),
         ("f", "favorite_current", "Favorite"),
+        ("a", "radio", "My Radio"),
         ("m", "toggle_mute", "Mute"),
         ("[", "seek_back", "-10s"),
         ("]", "seek_fwd", "+10s"),
+        ("comma", "lyrics_earlier", "Sync-"),
+        ("full_stop", "lyrics_later", "Sync+"),
         ("-", "vol_down", "Vol-"),
         ("=", "vol_up", "Vol+"),
         ("1", "switch_tab('tab-np')", "Deck"),
@@ -313,15 +254,40 @@ class SawStreamApp(App):
         ("8", "switch_tab('tab-mirrors')", "Mirrors"),
     ]
 
-    def __init__(self, start_minimal: bool = False, initial_target: str = ""):
+    def __init__(self, start_minimal: bool = False, initial_target: str = "", start_radio: bool = False, save: bool | None = None):
         super().__init__()
-        ensure_dirs()
-        cleanup_stale_partials()
         self.settings = load_settings()
+        if save is not None:
+            self.settings["auto_save_music"] = save
         self.mpv = HeadlessMPV(initial_volume=self.settings.get("volume", 100))
+        self.desktop = DesktopPlayer({
+            "pause": self._desktop_pause,
+            "next": lambda: self.action_next_track(from_desktop=True),
+            "previous": lambda: self.action_prev_track(from_desktop=True),
+            "stop": self._desktop_stop,
+            "volume": self._desktop_volume,
+            "seek": lambda secs: self.mpv.seek(secs),
+            "set_position": lambda secs: self.mpv.seek_absolute(secs),
+            "position": self.mpv.live_position_us,
+            "nudge_lyrics": self._nudge_lyrics,
+        })
         self.vis = AudioVisualizerEngine(num_bands=64)
         self.minimal_mode = start_minimal
         self.initial_target = initial_target
+        self.start_radio = start_radio
+        self._play_token = 0
+        self._play_lock = threading.Lock()
+        self._pending_first_frame = False
+        self._player_view = None
+        self._prefetch = None
+        self._active_track = None
+        self._radio_active = False
+        self._radio_loading = False
+        self._radio_waiting = False
+        self._radio_generation = 0
+        self._radio_seen: set[str] = set()
+        self._radio_failures = 0
+        self._radio_fallback = []
 
         self.vis_style = self.settings.get("vis_style", "SPEAK")
         if self.vis_style not in VIS_STYLES:
@@ -336,9 +302,9 @@ class SawStreamApp(App):
         self.is_playing_audio = False
         self._vis_idle_drawn = False
         self.current_source_tag = "IDLE"
-        self.last_progress_ratio = 0.0
         self._busy_count = 0
         self._loaded_tabs: set[str] = set()
+        self._offline_items: list[dict] = []
 
         self.yt_rows = []
         self.music_rows = []
@@ -363,11 +329,8 @@ class SawStreamApp(App):
 
     def _begin_work(self, msg: str) -> None:
         self._busy_count += 1
-        self.query_one("#status-bar", Static).update(msg)
-        if not self.minimal_mode:
-            self.query_one("#loader", LoadingIndicator).add_class("active")
-        else:
-            self.query_one("#min-info", Static).update(msg[:96])
+        self.set_status(msg)
+        self.query_one("#loader", LoadingIndicator).add_class("active")
 
     def _end_work(self, msg: str = "") -> None:
         self._busy_count = max(0, self._busy_count - 1)
@@ -381,12 +344,11 @@ class SawStreamApp(App):
     def set_status(self, text: str) -> None:
         self.query_one("#status-bar", Static).update(text)
         if self.minimal_mode:
-            self.query_one("#min-info", Static).update(text[:96])
+            self.query_one("#min-status", Static).update(text)
 
     def compose(self) -> ComposeResult:
         # --- FULL MODE CHROME ---
-        yield Static(BANNER, id="banner", markup=False)
-        yield Static(f"SAWSTREAM v{__version__} BY 5SAW  |  KEYS 1-8 TABS  |  [v] MINIMAL VISUALIZER  |  [Space] PAUSE", id="status-bar", markup=False)
+        yield Static(f"SAWSTREAM v{__version__} BY 5SAW  |  KEYS 1-8 TABS  |  [v] COMPACT  |  [a] MY RADIO", id="status-bar", markup=False)
         yield LoadingIndicator(id="loader")
 
         with TabbedContent(id="tabs"):
@@ -397,20 +359,18 @@ class SawStreamApp(App):
                         yield Static("Nothing Playing", id="np-title", markup=False)
                         yield Static("Author: --", id="np-author", markup=False)
                         yield Static("IDLE  |  Queue: 0 / 0  |  Vol: 100%", id="np-tech", markup=False)
-                        yield Static("▁" * 44, id="np-eq", markup=False)
                         yield ProgressBar(total=100, show_eta=False, show_percentage=True, id="np-progress")
                         yield Static("0:00 / 0:00", id="np-time", markup=False)
                         with Horizontal(id="np-controls"):
                             yield Button("PREV", id="ctl-prev")
-                            yield Button("PLAY/PAUSE", id="ctl-pause", classes="primary")
+                            yield Button("PLAY", id="ctl-pause", classes="primary")
                             yield Button("NEXT", id="ctl-next")
-                            yield Button("-10s", id="ctl-back")
-                            yield Button("+10s", id="ctl-fwd")
                             yield Button(self._rep_lbl(), id="ctl-repeat")
-                            yield Button("MINIMAL", id="ctl-minimal", classes="primary")
+                            yield Button("COMPACT", id="ctl-minimal")
                             yield Button(self._lbl("auto_save_music", "SAVE"), id="ctl-save-music", classes="on" if self.settings["auto_save_music"] else "")
                 with Horizontal(id="queue-header"):
-                    yield Static("UP NEXT QUEUE (ENTER TO JUMP)", id="queue-label", markup=False)
+                    yield Static("Queue", id="queue-label", markup=False)
+                    yield Button("MY RADIO", id="ctl-radio", classes="primary")
                     yield Button("SHUFFLE", id="q-shuffle")
                     yield Button("FAVORITES", id="q-favs")
                     yield Button("FAV", id="ctl-fav")
@@ -434,7 +394,8 @@ class SawStreamApp(App):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Search song/artist OR paste YouTube / Spotify URL...", id="music-input")
                     yield Button("SEARCH / PLAY", id="music-search", classes="primary")
-                    yield Button("TRENDING", id="music-home")
+                    yield Button("ENGLISH PICKS", id="music-home")
+                    yield Button("MY RADIO", id="music-radio", classes="primary")
                 yield DataTable(id="music-table", cursor_type="row")
                 with Horizontal(classes="actions"):
                     yield Button("PLAY IN DECK", id="music-play", classes="primary")
@@ -501,34 +462,31 @@ class SawStreamApp(App):
         # --- MINIMAL VISUALIZER + SPOTIFY-STYLE PLAYER DOCK ---
         with Vertical(id="minimal-view"):
             yield Static("", id="min-vis", markup=False)
+            yield Static("Ready", id="min-status", markup=False)
             with Horizontal(id="min-quick-row"):
                 yield Input(
                     placeholder="Paste YouTube / Playlist / Spotify link or song name + Enter (or drop link directly here)...",
                     id="min-quick",
                 )
+                yield Button("MY RADIO", id="m-radio", classes="primary")
             with Horizontal(id="min-bar"):
                 yield Static(mini_idle_artwork(), id="min-thumb", markup=False)
                 with Vertical(id="min-meta"):
                     yield Static("Nothing Playing", id="min-title", markup=False)
                     yield Static("Paste any playlist/song link or drop it straight onto the screen", id="min-author", markup=False)
                     yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="min-progress")
-                    yield Static("0:00 / 0:00   ·   IDLE   ·   [b/B] Visualizers   [c] Theme   [/] Link   [v] Full", id="min-info", markup=False)
+                    yield Static("0:00 / 0:00   ·   IDLE   ·   [b] Visualizer   [/] Link   [v] Full", id="min-info", markup=False)
                     with Horizontal(id="min-controls"):
-                        yield Button("SHUF", id="m-shuf")
                         yield Button("|<", id="m-prev")
-                        yield Button("-10s", id="m-back")
                         yield Button("PLAY", id="m-pause", classes="primary")
-                        yield Button("+10s", id="m-fwd")
                         yield Button(">|", id="m-next")
-                        yield Button(self._rep_lbl(), id="m-rep", classes="on" if self.settings.get("repeat_mode", "OFF") != "OFF" else "")
                         yield Button("FAV", id="m-fav")
-                        yield Button("V-", id="m-vdown")
-                        yield Button("V+", id="m-vup")
-                        yield Button(self._vis_lbl(), id="m-vis")
-                        yield Button(self.vis_theme, id="m-theme")
+                        yield Button("VIS", id="m-vis")
+                        yield Button(self._lbl("auto_save_music", "SAVE"), id="m-save")
                         yield Button("FULL", id="m-full")
 
     def on_mount(self) -> None:
+        self.run_worker(self.desktop.connect())
         self.query_one("#queue-table", DataTable).add_columns("#", "TRACK TITLE", "AUTHOR", "DURATION")
         self.query_one("#yt-table", DataTable).add_columns("TITLE", "CHANNEL", "DURATION")
         self.query_one("#music-table", DataTable).add_columns("TRACK", "ARTIST", "DURATION")
@@ -538,17 +496,21 @@ class SawStreamApp(App):
         self.query_one("#scrape-table", DataTable).add_columns("SECTION", "PLAYLIST", "TITLE", "DURATION")
         self.query_one("#mirror-table", DataTable).add_columns("SERVICE", "MIRROR ENDPOINT", "STATUS", "LATENCY")
 
-        self.set_interval(0.35, self.poll_player)
-        self.set_interval(0.04, self.tick_visualizer)
-        self.refresh_offline_table()
+        self.set_interval(0.25, self.poll_player)
+        self._visualizer_timer = self.set_interval(0.067, self.tick_visualizer, pause=True)
+        self._visualizer_enabled = False
         if self.minimal_mode:
             self._apply_minimal_mode(True)
-        if self.initial_target:
+        if self.start_radio:
+            self.action_radio()
+        elif self.initial_target:
             self.load_and_play_url(self.initial_target)
 
     def on_unmount(self) -> None:
+        self._play_token += 1
         self.scrape_cancel.set()
         self.vis.stop()
+        self.desktop.close()
         self.mpv.shutdown()
 
     # --- DIRECT DROP / PASTE ANYWHERE IN MINIMAL MODE ---
@@ -562,8 +524,7 @@ class SawStreamApp(App):
         local_tracks = resolve_local_drop(cleaned)
         if local_tracks:
             event.stop()
-            self.queue = local_tracks
-            self.play_queue_index(0)
+            self.replace_queue(local_tracks)
             self.set_status(f"DROPPED {len(local_tracks)} LOCAL TRACK(S)")
             return
         if is_url(cleaned) or self.minimal_mode:
@@ -573,7 +534,7 @@ class SawStreamApp(App):
     # --- MINIMAL MODE & VISUALIZER CONTROLS ---
     def _apply_minimal_mode(self, enabled: bool) -> None:
         self.minimal_mode = enabled
-        for cid in ("#banner", "#status-bar", "#loader", "#tabs"):
+        for cid in ("#status-bar", "#loader", "#tabs"):
             w = self.query_one(cid)
             w.add_class("hidden-in-minimal") if enabled else w.remove_class("hidden-in-minimal")
         footer = self.query_one(Footer)
@@ -583,16 +544,27 @@ class SawStreamApp(App):
         if enabled:
             self._vis_idle_drawn = False
             mv.add_class("active")
-            self.vis.start()
             self.set_focus(None)
+            self._refresh_visualizer()
         else:
             mv.remove_class("active")
-            self.vis.stop()
+            self._refresh_visualizer()
+        self._player_view = None
 
     def action_toggle_minimal(self) -> None:
         if isinstance(self.focused, Input):
             return
         self._apply_minimal_mode(not self.minimal_mode)
+
+    def _refresh_visualizer(self) -> None:
+        panel = self.query_one("#min-vis", Static)
+        panel.display = self._visualizer_enabled
+        if self.minimal_mode and self._visualizer_enabled:
+            self.vis.start()
+            self._visualizer_timer.resume()
+        else:
+            self._visualizer_timer.pause()
+            self.vis.stop()
 
     def _set_vis_style(self, new_style: str) -> None:
         self.vis_style = new_style
@@ -606,8 +578,15 @@ class SawStreamApp(App):
     def action_cycle_vis_style(self) -> None:
         if isinstance(self.focused, Input):
             return
-        idx = (VIS_STYLES.index(self.vis_style) + 1) % len(VIS_STYLES)
-        self._set_vis_style(VIS_STYLES[idx])
+        if not self.minimal_mode:
+            self._apply_minimal_mode(True)
+        if not self._visualizer_enabled:
+            self._visualizer_enabled = True
+            self._refresh_visualizer()
+            self._set_vis_style(self.vis_style)
+        else:
+            idx = (VIS_STYLES.index(self.vis_style) + 1) % len(VIS_STYLES)
+            self._set_vis_style(VIS_STYLES[idx])
 
     def action_prev_vis_style(self) -> None:
         if isinstance(self.focused, Input):
@@ -623,7 +602,6 @@ class SawStreamApp(App):
         self.settings["vis_theme"] = self.vis_theme
         self._vis_idle_drawn = False
         save_settings(self.settings)
-        self.query_one("#m-theme", Button).label = self.vis_theme
 
     def action_open_quick_play(self) -> None:
         if isinstance(self.focused, Input):
@@ -638,9 +616,9 @@ class SawStreamApp(App):
         self.set_focus(None)
 
     def tick_visualizer(self) -> None:
-        if not self.minimal_mode:
+        if not self.minimal_mode or not self._visualizer_enabled or not self.is_playing_audio:
             return
-        frame = self.vis.step(self.is_playing_audio)
+        frame = self.vis.step(True)
         if frame["quiet"]:
             if self._vis_idle_drawn:
                 return
@@ -660,6 +638,8 @@ class SawStreamApp(App):
     @on(TabbedContent.TabActivated)
     def on_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         tid = event.pane.id
+        if tid == "tab-offline" and not self._offline_items:
+            self.scan_library()
         if tid in self._loaded_tabs:
             return
         if tid == "tab-yt" and not self.yt_rows:
@@ -678,17 +658,30 @@ class SawStreamApp(App):
     def refresh_queue_table(self) -> None:
         t = self.query_one("#queue-table", DataTable)
         t.clear()
-        for i, item in enumerate(self.queue):
-            t.add_row(f"> {i + 1}" if i == self.queue_idx else f"  {i + 1}", item["title"][:56], item["author"][:24], fmt_dur(item.get("duration", 0)))
+        t.add_rows(
+            (f"> {i + 1}" if i == self.queue_idx else f"  {i + 1}", Text(item["title"][:56]),
+             Text(item["author"][:24]), fmt_dur(item.get("duration", 0)))
+            for i, item in enumerate(self.queue)
+        )
 
     def refresh_offline_table(self, needle: str = "") -> None:
-        all_items = scan_offline_library()
+        all_items = self._offline_items
         q = needle.lower().strip()
         self.offline_rows = [it for it in all_items if not q or q in it["title"].lower() or q in it["kind"].lower()]
         t = self.query_one("#offline-table", DataTable)
         t.clear()
         for it in self.offline_rows:
-            t.add_row(it["kind"], it["title"][:64], it["size"])
+            t.add_row(it["kind"], Text(it["title"][:64]), it["size"])
+
+    @work(thread=True, group="offline_scan", exclusive=True)
+    def scan_library(self):
+        items = scan_offline_library()
+        if not get_current_worker().is_cancelled:
+            self.call_from_thread(self._show_library, items)
+
+    def _show_library(self, items: list[dict]) -> None:
+        self._offline_items = items
+        self.refresh_offline_table(self.query_one("#offline-filter", Input).value)
 
     def refresh_scrape_table(self) -> None:
         t = self.query_one("#scrape-table", DataTable)
@@ -699,118 +692,264 @@ class SawStreamApp(App):
         f = self.scrape_filter
         self.scrape_rows = [x for x in self.scrape_data.get("items", []) if f == "ALL" or x.get("section") == f]
         for x in self.scrape_rows:
-            t.add_row(x["section"], (x["playlist"] or "-")[:22], x["title"][:48], fmt_dur(x["duration"]))
+            t.add_row(x["section"], Text((x["playlist"] or "-")[:22]), Text(x["title"][:48]), fmt_dur(x["duration"]))
+
+    def _desktop_stop(self) -> None:
+        self._play_token += 1
+        self.is_loading_track = False
+        self.is_playing_audio = False
+        self.mpv.stop()
+        self._finalize_track(self._play_token - 1)
 
     def poll_player(self) -> None:
-        if self.queue_idx < 0 or self.is_loading_track:
-            self.is_playing_audio = False
+        state = self.mpv.snapshot_state()
+        active = 0 <= self.queue_idx < len(self.queue)
+        current = self._active_track if active and state.get("token") == self._play_token else None
+        self.desktop.publish(current, state, next_track=self.queue_idx + 1 < len(self.queue),
+                             previous=self.queue_idx > 0)
+        if not active:
             return
-        st = self.mpv.snapshot_state()
-        if st.get("idle") is True:
+        if state.get("token") != self._play_token or self.is_loading_track:
+            return
+        phase = state.get("phase")
+        if phase in {"eof", "error"}:
+            if not self._pending_first_frame and self._active_track is None:
+                return
+            self._pending_first_frame = False
+            self._active_track = None
             self.is_playing_audio = False
-            self.query_one("#m-pause", Button).label = "PLAY"
-            completed = self.last_progress_ratio >= 0.85
-            if self.mpv.finalize_recording(completed=completed):
-                self.refresh_offline_table()
-            self.last_progress_ratio = 0.0
-
-            rep = self.settings.get("repeat_mode", "OFF")
-            if rep == "ONE":
-                self.play_queue_index(self.queue_idx)
-            elif self.queue_idx + 1 < len(self.queue):
-                self.play_queue_index(self.queue_idx + 1)
-            elif rep == "ALL" and self.queue:
-                self.play_queue_index(0)
+            for selector in ("#m-pause", "#ctl-pause"):
+                self.query_one(selector, Button).label = "PLAY"
+            self._finalize_track(self._play_token)
+            if phase == "error":
+                self._track_failed(state.get("error", "Playback failed"))
             else:
-                self.query_one("#np-tech", Static).update(f"FINISHED  |  Queue: {self.queue_idx + 1} / {len(self.queue)}")
-                self.query_one("#np-eq", Static).update("▁" * 44)
-                self.query_one("#min-info", Static).update(f"FINISHED   ·   Queue {self.queue_idx + 1}/{len(self.queue)}")
+                self._advance_finished()
             return
+        if phase != "playing":
+            return
+        if self._pending_first_frame:
+            self._pending_first_frame = False
+            self._radio_failures = 0
+            self._save_history(self._active_track)
+            self.set_status(f"Playing {self._active_track['title']}")
+            self._prefill_radio()
+            self._load_lyrics(
+                self._play_token,
+                self._active_track,
+                state.get("tags") or {},
+                float(state.get("dur") or self._active_track.get("duration") or 0),
+            )
 
-        pos = float(st.get("pos") or 0.0)
-        dur = float(st.get("dur") or self.queue[self.queue_idx].get("duration") or 0.0)
-        if dur > 0:
-            self.last_progress_ratio = max(self.last_progress_ratio, min(1.0, pos / dur))
-
-        paused = st.get("paused", False)
-        muted = st.get("muted", False)
+        pos_f = float(state.get("pos") or 0)
+        pos = int(pos_f)
+        dur = int(state.get("dur") or self.queue[self.queue_idx].get("duration") or 0)
+        paused = bool(state.get("paused"))
+        muted = bool(state.get("muted"))
         self.is_playing_audio = not (paused or muted)
+        vol = int(state.get("vol") or 0)
+        if self.minimal_mode and self._active_track and self._active_track.get("lyrics_data"):
+            cur_line, _ = active_line_at(self._active_track["lyrics_data"], int(pos_f * 1000))
+            if cur_line and cur_line != getattr(self, "_last_min_lyric", None):
+                self._last_min_lyric = cur_line
+                self.query_one("#min-status", Static).update(f"♪  {cur_line}")
+        player_view = (pos, dur, paused, muted, vol, self.current_source_tag, self.queue_idx, len(self.queue))
+        if player_view == self._player_view:
+            return
+        self._player_view = player_view
+        self._prefetch_next()
+        state_label = "Paused" if paused else "Playing"
+        queue_label = f"Track {self.queue_idx + 1}/{len(self.queue)}"
+        volume = "Muted" if muted else f"Vol {vol}%"
+        time_label = f"{fmt_dur(pos)} / {fmt_dur(dur)}"
+        for selector in ("#m-pause", "#ctl-pause"):
+            self.query_one(selector, Button).label = "PLAY" if paused else "PAUSE"
+        if self.minimal_mode:
+            self.query_one("#min-info", Static).update(f"{time_label}  ·  {state_label}  ·  {queue_label}  ·  {volume}")
+            self.query_one("#min-progress", ProgressBar).update(total=dur or 100, progress=min(pos, dur))
+        else:
+            self.query_one("#np-tech", Static).update(f"{state_label} · {self.current_source_tag}  |  {queue_label}  |  {volume}")
+            self.query_one("#np-time", Static).update(time_label)
+            self.query_one("#np-progress", ProgressBar).update(total=dur or 100, progress=min(pos, dur))
 
-        vol = int(st.get("vol")) if st.get("vol") is not None else self.settings.get("volume", 100)
-        cache = int(st.get("cache") or 0)
-        kbps = int((st.get("bitrate") or 0) / 1000)
-        codec = (st.get("codec") or "").upper()
+    def _prefetch_next(self) -> None:
+        next_index = self.queue_idx + 1
+        if next_index >= len(self.queue) or self.settings.get("repeat_mode") == "ONE" and not self._radio_active:
+            return
+        track = self.queue[next_index]
+        url = track.get("webpage_url")
+        if not url or track.get("local_path"):
+            return
+        if self._prefetch:
+            previous_url, started, future = self._prefetch
+            if not future.done() or (url == previous_url and time.monotonic() - started < 600):
+                return
+        future = Future()
+        self._prefetch = (url, time.monotonic(), future)
+        self._prepare_audio(url, track.copy(), future)
 
-        state_str = "PAUSED" if paused else "PLAYING"
-        vol_str = "MUTED" if muted else f"{vol}%"
-        time_str = f"{fmt_dur(pos)} / {fmt_dur(dur)}"
+    @work
+    async def _prepare_audio(self, url: str, track: dict, future: Future):
+        resolved = None
+        try:
+            if not (await asyncio.to_thread(lambda: SavedMusic().find(track))).get("local_path"):
+                resolved = await _background(resolve_audio_stream, url)
+        except Exception:
+            pass
+        finally:
+            future.set_result(resolved)
+        # Warm the lyrics disk cache for the upcoming track so transitions are instant.
+        try:
+            upcoming = track.copy()
+            if isinstance(resolved, dict):
+                upcoming.update({k: v for k, v in resolved.items() if k not in ("stream_url", "http_headers")})
+            await _background(fetch_lyrics, upcoming)
+        except Exception:
+            pass
 
-        self.query_one("#m-pause", Button).label = "PLAY" if paused else "PAUSE"
+    def _resolve_audio(self, url: str) -> dict | None:
+        preparation = self._prefetch
+        if preparation and preparation[0] == url and time.monotonic() - preparation[1] < 600:
+            try:
+                resolved = preparation[2].result(timeout=18)
+                if resolved:
+                    return resolved.copy()
+            except TimeoutError:
+                pass
+        return resolve_audio_stream(url)
 
-        # Update Full Deck widgets
-        tech_parts = [f"{state_str} [{self.current_source_tag}]", f"Queue {self.queue_idx + 1}/{len(self.queue)}", f"Vol {vol_str}"]
-        if codec:
-            tech_parts.append(f"{codec} {kbps}k" if kbps else codec)
-        if cache > 0 and self.current_source_tag != "OFFLINE":
-            tech_parts.append(f"Buf {cache}s")
-        self.query_one("#np-tech", Static).update("  |  ".join(tech_parts))
-        self.query_one("#np-time", Static).update(time_str)
-        if dur > 0:
-            self.query_one("#np-progress", ProgressBar).update(total=dur, progress=min(pos, dur))
-        if not self.minimal_mode:
-            self.query_one("#np-eq", Static).update("▁" * 44 if (paused or muted) else "".join(EQ_BLOCKS[random.randint(1, len(EQ_BLOCKS) - 1)] for _ in range(44)))
+    @work(thread=True)
+    def _save_history(self, track: dict):
+        try:
+            record_history(track)
+        except OSError:
+            pass
 
-        # Update Minimal Spotify Dock
-        save_tag = "SAVE:ON" if self.settings.get("auto_save_music") else "SAVE:OFF"
-        self.query_one("#min-info", Static).update(
-            f"{time_str}   ·   {state_str} [{self.current_source_tag}]   ·   Track {self.queue_idx + 1}/{len(self.queue)}   ·   Vol {vol_str}   ·   {save_tag}"
-        )
-        if dur > 0:
-            self.query_one("#min-progress", ProgressBar).update(total=dur, progress=min(pos, dur))
+    @work(thread=True)
+    def _finalize_track(self, token: int):
+        with self._play_lock:
+            if self.mpv.snapshot_state().get("token") == token and self.mpv.finalize_recording():
+                self.call_from_thread(self.scan_library)
+
+    def _advance_finished(self) -> None:
+        repeat = self.settings.get("repeat_mode")
+        if repeat == "ONE" and not self._radio_active:
+            self.play_queue_index(self.queue_idx)
+        elif self.queue_idx + 1 < len(self.queue):
+            self.play_queue_index(self.queue_idx + 1)
+        elif self._radio_active:
+            self._radio_waiting = True
+            if not self._radio_loading:
+                self._prefill_radio()
+        elif repeat == "ALL":
+            self.play_queue_index(0)
+        else:
+            self.set_status("Queue finished")
+            self.query_one("#np-tech", Static).update("Queue finished")
+            self.query_one("#min-info", Static).update("Queue finished")
+
+    def _cancel_radio(self) -> None:
+        self.workers.cancel_group(self, "radio")
+        self._radio_generation += 1
+        self._radio_active = self._radio_loading = self._radio_waiting = False
+
+    def action_radio(self) -> None:
+        self._request_target()
+        self._cancel_radio()
+        seed, fallback = choose_station(self._radio_seen)
+        self._radio_active = True
+        self._radio_failures = 0
+        self._radio_fallback = fallback
+        self.queue = [seed]
+        self.play_queue_index(0)
+        self._prefill_radio()
+
+    def _prefill_radio(self) -> None:
+        if not self._radio_active or self._radio_loading or len(self.queue) - self.queue_idx > 3:
+            return
+        seed = next((track for track in reversed(self.queue) if track.get("id")), None)
+        if seed is None:
+            self._cancel_radio()
+            return
+        self._radio_seen.update(track["id"] for track in self.queue if track.get("id"))
+        self._radio_loading = True
+        self._load_radio(self._radio_generation, seed)
+
+    @work(group="radio", exclusive=True)
+    async def _load_radio(self, generation: int, seed: dict):
+        tracks = await _background(radio_tracks, seed)
+        self._extend_radio(generation, tracks)
+
+    def _extend_radio(self, generation: int, tracks: list[dict]) -> None:
+        if generation != self._radio_generation:
+            return
+        self._radio_loading = False
+        known = self._radio_seen | {track.get("id") for track in self.queue}
+        fresh = [track for track in tracks if track["id"] not in known]
+        source = "YouTube Music Radio"
+        if not fresh:
+            fresh = [track for track in self._radio_fallback if track["id"] not in known]
+            source = "Library and English picks"
+        if fresh:
+            self.queue.extend(fresh)
+            self.refresh_queue_table()
+            self.set_status(f"{source} · Added {len(fresh)} tracks")
+            if self._radio_waiting:
+                self._radio_waiting = False
+                self.play_queue_index(self.queue_idx + 1)
+        elif self._radio_waiting:
+            self._cancel_radio()
+            self.set_status("Radio finished")
+
+    def _track_failed(self, error: str) -> None:
+        self._pending_first_frame = False
+        self._active_track = None
+        self.is_playing_audio = False
+        self.set_status(f"Playback failed: {error}")
+        self.query_one("#min-info", Static).update("Playback failed")
+        self.query_one("#np-tech", Static).update("Playback failed")
+        if self._radio_active:
+            self._radio_failures += 1
+            if self._radio_failures < 3:
+                self._advance_finished()
+            else:
+                self._cancel_radio()
 
     # --- WORKERS ---
-    @work(thread=True, group="yt", exclusive=True)
-    def load_yt(self, query: str):
-        self.call_from_thread(self._begin_work, f"LOADING YOUTUBE: {query or 'HOME'}...")
-        msg = "YOUTUBE READY"
-        try:
-            if is_url(query):
-                tracks = extract_media_in_process(query)
-                rows = [(tr["title"][:60], tr["author"][:24], fmt_dur(tr["duration"]), tr["webpage_url"]) for tr in tracks]
-                src = "DIRECT URL"
-            else:
-                rows, src = fetch_yt_feed(query, music_only=False)
-            self.yt_rows = rows
-            def update():
-                t = self.query_one("#yt-table", DataTable)
-                t.clear()
-                for r in rows:
-                    t.add_row(r[0], r[1], r[2])
-            self.call_from_thread(update)
-            msg = f"YOUTUBE: {len(rows)} RESULTS ({src})" if rows else f"YOUTUBE: NO RESULTS ({src})"
-        except Exception as e:
-            msg = f"YOUTUBE ERROR: {e}"
-        finally:
-            self.call_from_thread(self._end_work, msg)
+    @work(group="yt", exclusive=True)
+    async def load_yt(self, query: str):
+        await self._load_feed(query, music=False)
 
-    @work(thread=True, group="music", exclusive=True)
-    def load_music(self, query: str):
-        self.call_from_thread(self._begin_work, f"SEARCHING MUSIC: {query or 'TRENDING'}...")
-        msg = "MUSIC READY"
+    @work(group="music", exclusive=True)
+    async def load_music(self, query: str):
+        await self._load_feed(query, music=True)
+
+    async def _load_feed(self, query: str, *, music: bool) -> None:
+        feed = "Music" if music else "YouTube"
+        self._begin_work(f"{feed} · {query or 'English picks'}")
+        message = ""
         try:
-            rows, src = fetch_yt_feed(query, music_only=True)
-            self.music_rows = rows
-            def update():
-                t = self.query_one("#music-table", DataTable)
-                t.clear()
-                for r in rows:
-                    t.add_row(r[0], r[1], r[2])
-            self.call_from_thread(update)
-            msg = f"MUSIC: {len(rows)} TRACKS ({src})" if rows else f"MUSIC: NO RESULTS ({src})"
-        except Exception as e:
-            msg = f"MUSIC ERROR: {e}"
+            if is_url(query) and not music:
+                tracks = await _background(extract_media_in_process, query)
+                rows = [(track["title"], track["author"], fmt_dur(track["duration"]), track["webpage_url"]) for track in tracks]
+                source = "Direct URL"
+            else:
+                rows, source = await _background(fetch_yt_feed, query, music_only=music)
+            self._show_feed(music, rows)
+            message = f"{feed} · {len(rows)} results · {source}" if rows else f"{feed} · No results · {source}"
+        except Exception as error:
+            message = f"{feed} · {error}"
         finally:
-            self.call_from_thread(self._end_work, msg)
+            self._end_work(message)
+
+    def _show_feed(self, music: bool, rows: list) -> None:
+        if music:
+            self.music_rows = rows
+        else:
+            self.yt_rows = rows
+        table = self.query_one("#music-table" if music else "#yt-table", DataTable)
+        table.clear()
+        table.add_rows((Text(title[:60]), Text(artist[:24]), duration) for title, artist, duration, _ in rows)
 
     @work(thread=True, group="anime", exclusive=True)
     def load_anime(self, query: str):
@@ -823,7 +962,7 @@ class SawStreamApp(App):
                 t = self.query_one("#anime-table", DataTable)
                 t.clear()
                 for r in rows:
-                    t.add_row(r[0], r[1], r[2], r[3])
+                    t.add_row(*(Text(str(cell)) for cell in r[:4]))
             self.call_from_thread(update)
             msg = f"ANIME: {len(rows)} TITLES ({src})"
         except Exception as e:
@@ -842,7 +981,7 @@ class SawStreamApp(App):
                 t = self.query_one("#movie-table", DataTable)
                 t.clear()
                 for r in rows:
-                    t.add_row(r[0], r[1], r[2], r[3])
+                    t.add_row(*(Text(str(cell)) for cell in r[:4]))
             self.call_from_thread(update)
             msg = f"MOVIES: {len(rows)} TITLES ({src})"
         except Exception as e:
@@ -869,180 +1008,209 @@ class SawStreamApp(App):
         finally:
             self.call_from_thread(self._end_work, msg)
 
-    @work(thread=True, group="load_url", exclusive=True)
+    def _request_target(self) -> None:
+        self.workers.cancel_group(self, "load_url")
+
     def load_and_play_url(self, raw_input: str, append_only: bool = False):
-        cleaned = clean_dropped_text(raw_input)
-        if not cleaned:
-            return
+        self._request_target()
+        self._load_target(raw_input, append_only)
 
-        # 1. Local dropped audio file or folder
-        local_tracks = resolve_local_drop(cleaned)
-        if local_tracks:
-            if append_only and self.queue:
-                self.queue.extend(local_tracks)
-                self.call_from_thread(self.refresh_queue_table)
-                self.call_from_thread(self.set_status, f"QUEUED {len(local_tracks)} LOCAL TRACK(S).")
-            else:
-                self.queue = local_tracks
-                if not self.minimal_mode:
-                    self.call_from_thread(self.action_switch_tab, "tab-np")
-                self.call_from_thread(self.play_queue_index, 0)
-            return
-
-        # 2. Direct song-name search from Quick Play bar
-        if not is_url(cleaned):
-            self.call_from_thread(self._begin_work, f"SEARCHING: {cleaned}...")
-            msg = ""
-            try:
-                rows, _ = fetch_yt_feed(cleaned, music_only=True)
-                if not rows:
-                    msg = f"NO SONG FOUND FOR '{cleaned}'."
-                    return
-                tracks = [
-                    {
-                        "id": extract_vid_id(r[3]),
-                        "title": r[0],
-                        "author": r[1],
-                        "duration": 0,
-                        "thumbnail": f"https://i.ytimg.com/vi/{extract_vid_id(r[3])}/hqdefault.jpg",
-                        "webpage_url": r[3],
-                    }
-                    for r in rows[:15]
-                ]
-                self.queue = tracks
-                if not self.minimal_mode:
-                    self.call_from_thread(self.action_switch_tab, "tab-np")
-                self.call_from_thread(self.play_queue_index, 0)
-                msg = f"PLAYING '{cleaned}' ({len(tracks)} TRACKS QUEUED)"
-            except Exception as e:
-                msg = f"SEARCH ERROR: {e}"
-            finally:
-                self.call_from_thread(self._end_work, msg)
-            return
-
-        # 3. Single video / full YouTube playlist / Spotify link
-        url = normalize_url(cleaned)
-        vid_id = extract_vid_id(url)
-        if vid_id and "list=" not in url and "open.spotify.com" not in url:
-            local_file = find_offline_file(MUSIC_DIR, vid_id=vid_id)
-            if local_file:
-                clean = re.sub(r"\s*\[[A-Za-z0-9_-]{11}\]$", "", Path(local_file).stem)
-                track = {"id": vid_id, "title": clean, "author": "Offline Library", "duration": 0, "thumbnail": "", "webpage_url": url, "local_path": local_file}
-                if append_only and self.queue:
-                    self.queue.append(track)
-                    self.call_from_thread(self.refresh_queue_table)
-                    self.call_from_thread(self.set_status, f"QUEUED OFFLINE: {clean}")
-                else:
-                    self.queue = [track]
-                    if not self.minimal_mode:
-                        self.call_from_thread(self.action_switch_tab, "tab-np")
-                    self.call_from_thread(self.play_queue_index, 0)
-                return
-
-        self.call_from_thread(self._begin_work, "LOADING PLAYLIST / TRACKS...")
-        msg = ""
+    @work(group="load_url")
+    async def _load_target(self, raw_input: str, append_only: bool):
+        self._begin_work("Finding tracks…")
+        message = ""
         try:
-            tracks = extract_media_in_process(url)
+            tracks = await _background(resolve_target, raw_input)
             if not tracks:
-                msg = "NO PLAYABLE TRACKS FOUND AT THAT LINK."
-                return
-            if append_only and self.queue:
+                message = "No playable tracks found. Check the link or connection."
+            elif append_only and self.queue:
                 self.queue.extend(tracks)
-                self.call_from_thread(self.refresh_queue_table)
-                msg = f"QUEUED {len(tracks)} TRACK(S)."
-                return
-            self.queue = tracks
-            if not self.minimal_mode:
-                self.call_from_thread(self.action_switch_tab, "tab-np")
-            self.call_from_thread(self.play_queue_index, 0)
-            msg = f"LOADED PLAYLIST ({len(tracks)} TRACKS)" if len(tracks) > 1 else f"LOADED: {tracks[0]['title'][:50]}"
-        except Exception as e:
-            msg = f"LINK ERROR: {e}"
-        finally:
-            self.call_from_thread(self._end_work, msg)
-
-    @work(thread=True, group="play_track", exclusive=True)
-    def play_queue_index(self, idx: int):
-        if idx < 0 or idx >= len(self.queue):
-            return
-        self.is_loading_track = True
-        self.call_from_thread(self._begin_work, f"LOADING: {self.queue[idx]['title'][:48]}...")
-        msg = ""
-        try:
-            prev_completed = self.last_progress_ratio >= 0.85
-            self.last_progress_ratio = 0.0
-            self.queue_idx = idx
-            item = self.queue[idx]
-            vid_id = item.get("id") or extract_vid_id(item.get("webpage_url", ""))
-
-            self.call_from_thread(self.refresh_queue_table)
-            self.call_from_thread(self.query_one("#np-title", Static).update, f"Loading: {item['title'][:65]}...")
-            self.call_from_thread(self.query_one("#min-title", Static).update, f"Loading: {item['title'][:65]}...")
-
-            local_path = item.get("local_path") or (find_offline_file(MUSIC_DIR, vid_id=vid_id) if vid_id else None)
-            if local_path and os.path.exists(local_path):
-                self.current_source_tag = "OFFLINE"
-                thumb_full = render_thumbnail(item.get("thumbnail", ""), vid_id=vid_id)
-                thumb_mini = render_mini_thumbnail(item.get("thumbnail", ""), vid_id=vid_id)
-                if self.mpv.play_source(local_path, prev_completed=prev_completed):
-                    self.call_from_thread(self.refresh_offline_table)
-                record_history(item)
-                self.is_playing_audio = True
-
-                def update_offline_ui():
-                    self.query_one("#np-thumb", Static).update(thumb_full)
-                    self.query_one("#np-title", Static).update(item["title"][:72])
-                    self.query_one("#np-author", Static).update(f"Author: {item['author']}  ·  {Path(local_path).name[:30]}")
-                    self.query_one("#np-progress", ProgressBar).update(total=float(item.get("duration") or 100), progress=0)
-                    self.query_one("#min-thumb", Static).update(thumb_mini)
-                    self.query_one("#min-title", Static).update(item["title"][:78])
-                    self.query_one("#min-author", Static).update(item["author"][:60])
-                    self.query_one("#min-progress", ProgressBar).update(total=float(item.get("duration") or 100), progress=0)
-                    self.refresh_queue_table()
-
-                self.call_from_thread(update_offline_ui)
-                msg = f"[OFFLINE] {item['title'][:58]}"
-                return
-
-            resolved = resolve_audio_stream(item["webpage_url"])
-            if not resolved or not resolved.get("stream_url"):
-                msg = "FAILED TO RESOLVE AUDIO STREAM."
-                return
-
-            self.queue[idx].update(resolved)
-            vid_id = resolved.get("id") or vid_id
-            partial_path = final_path = ""
-            if self.settings.get("auto_save_music"):
-                partial_path, final_path = make_partial_record_path(resolved["title"], vid_id)
-                self.current_source_tag = "STREAM + SAVING"
-            else:
-                self.current_source_tag = "STREAM"
-
-            thumb_full = render_thumbnail(resolved["thumbnail"], vid_id=vid_id)
-            thumb_mini = render_mini_thumbnail(resolved["thumbnail"], vid_id=vid_id)
-            if self.mpv.play_source(resolved["stream_url"], partial_path=partial_path, final_path=final_path, prev_completed=prev_completed):
-                self.call_from_thread(self.refresh_offline_table)
-            record_history(resolved)
-            self.is_playing_audio = True
-
-            def update_ui():
-                self.query_one("#np-thumb", Static).update(thumb_full)
-                self.query_one("#np-title", Static).update(resolved["title"][:72])
-                self.query_one("#np-author", Static).update(f"Author: {resolved['author']}")
-                self.query_one("#np-progress", ProgressBar).update(total=float(resolved["duration"] or 100), progress=0)
-                self.query_one("#min-thumb", Static).update(thumb_mini)
-                self.query_one("#min-title", Static).update(resolved["title"][:78])
-                self.query_one("#min-author", Static).update(resolved["author"][:60])
-                self.query_one("#min-progress", ProgressBar).update(total=float(resolved["duration"] or 100), progress=0)
                 self.refresh_queue_table()
-
-            self.call_from_thread(update_ui)
-            msg = f"PLAYING: {resolved['title'][:50]}{' (Auto-saving)' if partial_path else ''}"
-        except Exception as e:
-            msg = f"PLAYBACK ERROR: {e}"
+                message = f"Queued {len(tracks)} tracks"
+            else:
+                self.replace_queue(tracks, from_target=True)
+        except Exception as error:
+            message = f"Could not load tracks: {error}"
         finally:
+            self._end_work(message)
+
+    def replace_queue(self, tracks: list[dict], *, from_target: bool = False) -> None:
+        if not from_target:
+            self._request_target()
+        self._cancel_radio()
+        self.queue = tracks
+        if not self.minimal_mode:
+            self.query_one("#tabs", TabbedContent).active = "tab-np"
+        self.play_queue_index(0)
+
+    def play_queue_index(self, idx: int) -> None:
+        if not 0 <= idx < len(self.queue):
+            return
+        self._play_token += 1
+        self.mpv.stop()
+        self.queue_idx = idx
+        self._radio_waiting = False
+        self.is_loading_track = True
+        self._active_track = None
+        self._pending_first_frame = False
+        self._player_view = None
+        self.is_playing_audio = False
+        track = self.queue[idx].copy()
+        self.set_status(f"Loading {track['title']}…")
+        self.query_one("#np-title", Static).update(track["title"])
+        self.query_one("#min-title", Static).update(track["title"])
+        self.refresh_queue_table()
+        self._load_track(self._play_token, track, self.settings.get("auto_save_music"))
+
+    @work(group="play_track", exclusive=True)
+    async def _load_track(self, token: int, track: dict, auto_save: bool):
+        try:
+            track = await asyncio.to_thread(lambda: SavedMusic().find(track))
+            local = track.get("local_path")
+            source_tag = "Offline"
+            headers = None
+            if local and Path(local).is_file():
+                source = local
+                track["local_path"] = local
+                auto_save = False
+                if track["title"] == "YouTube track":
+                    track["title"] = Path(local).stem.rsplit(" [", 1)[0]
+            else:
+                url = track.get("webpage_url")
+                resolved = await _background(self._resolve_audio, url) if url else None
+                if not resolved:
+                    raise RuntimeError("No audio stream available")
+                source = resolved.pop("stream_url")
+                headers = resolved.pop("http_headers")
+                track.update(resolved)
+                track = await asyncio.to_thread(lambda: SavedMusic().find(track))
+                if track.get("local_path"):
+                    source, headers, auto_save = track["local_path"], None, False
+                else:
+                    source_tag = "Streaming + save" if self.settings["auto_save_music"] else "Streaming"
+                    auto_save = self.settings["auto_save_music"]
+            saved = await asyncio.to_thread(self._start_player, token, track, source, headers, auto_save)
+            if saved:
+                self.scan_library()
+            self._show_track(token, track, source_tag)
+        except Exception as error:
+            self._load_failed(token, str(error))
+
+    def _start_player(self, token: int, track: dict, source: str, headers: dict | None, auto_save: bool) -> bool:
+        with self._play_lock:
+            if token != self._play_token:
+                return False
+            recording = auto_save and self.settings["auto_save_music"]
+            partial, final = make_partial_record_path(track["title"], track["id"]) if recording else ("", "")
+            try:
+                saved = self.mpv.play_source(source, token=token, partial_path=partial, final_path=final, headers=headers)
+                if token != self._play_token:
+                    self.mpv.stop()
+                return saved
+            except Exception:
+                commit_partial_recording(partial, final, completed=False)
+                raise
+
+    def _load_failed(self, token: int, error: str) -> None:
+        if token == self._play_token:
             self.is_loading_track = False
-            self.call_from_thread(self._end_work, msg)
+            self.mpv.stop()
+            self._track_failed(error)
+
+    def _show_track(self, token: int, track: dict, source: str) -> None:
+        if token != self._play_token:
+            return
+        self.queue[self.queue_idx].update(track)
+        self._active_track = track
+        self._pending_first_frame = True
+        self.is_loading_track = False
+        self.current_source_tag = source
+        self.query_one("#np-title", Static).update(track["title"])
+        self.query_one("#np-author", Static).update(track["author"])
+        self.query_one("#np-thumb", Static).update(idle_artwork())
+        self.query_one("#min-title", Static).update(track["title"])
+        self.query_one("#min-author", Static).update(track["author"])
+        self.query_one("#min-thumb", Static).update(mini_idle_artwork())
+        self.refresh_queue_table()
+        self._load_cover(token, track)
+
+    @work(group="cover", exclusive=True)
+    async def _load_cover(self, token: int, track: dict):
+        from sawstream.artwork import render_covers
+
+        if track.get("local_path"):
+            art = await _background(local_cover, track)
+            if token == self._play_token and art:
+                track["art_path"] = art
+        url = "" if track.get("local_path") else track.get("thumbnail", "")
+        cover, compact = await _background(render_covers, url, track.get("offline_id") or track.get("id", ""))
+        if token == self._play_token and not track.get("local_path") and not track.get("art_path"):
+            from urllib.parse import unquote, urlsplit
+
+            art = cover_uri(track)
+            if art.startswith("file:"):
+                track["art_path"] = unquote(urlsplit(art).path)
+        self._show_cover(token, cover, compact)
+
+    def _show_cover(self, token: int, cover: Text, compact: Text) -> None:
+        if token == self._play_token:
+            self.query_one("#np-thumb", Static).update(cover)
+            self.query_one("#min-thumb", Static).update(compact)
+
+    @work(group="lyrics", exclusive=True)
+    async def _load_lyrics(self, token: int, track: dict, tags: dict, duration_s: float):
+        lower_tags = {k.lower(): v for k, v in (tags or {}).items()}
+        title = lower_tags.get("title") or track.get("title") or ""
+        artist = lower_tags.get("artist") or track.get("author") or ""
+        album = lower_tags.get("album") or track.get("album") or ""
+        try:
+            path, payload = await _background(
+                fetch_lyrics,
+                track,
+                title=title,
+                artist=artist,
+                album=album,
+                duration_s=duration_s,
+            )
+        except Exception:
+            return
+        if token != self._play_token or not path or not payload:
+            return
+        if self._active_track is not None:
+            self._active_track["lyrics_file"] = path
+            self._active_track["lyrics_data"] = payload
+            self._active_track["lyrics_source"] = payload.get("source") or ""
+            self._active_track["lyrics_synced"] = bool(payload.get("synced"))
+            self._active_track["lyrics_word_synced"] = bool(payload.get("word_synced"))
+            self._active_track["lyrics_rev"] = int(self._active_track.get("lyrics_rev") or 0) + 1
+            self._last_min_lyric = None
+
+    def _desktop_volume(self, vol: int) -> None:
+        delta = int(vol) - self.mpv.initial_volume
+        new_vol = self.mpv.adjust_volume(delta)
+        self.settings["volume"] = new_vol
+        save_settings(self.settings)
+
+    def _nudge_lyrics(self, delta_ms: int) -> int:
+        track = self._active_track
+        if not track or not track.get("lyrics_file"):
+            return 0
+        updated = nudge_cached_offset(track["lyrics_file"], delta_ms)
+        if not updated:
+            return 0
+        track["lyrics_data"] = updated
+        track["lyrics_rev"] = int(track.get("lyrics_rev") or 0) + 1
+        off = int(updated.get("offset_ms") or 0)
+        self.set_status(f"Lyrics sync offset: {off:+d} ms")
+        return off
+
+    def action_lyrics_earlier(self) -> None:
+        if not isinstance(self.focused, Input):
+            self._nudge_lyrics(-100)
+
+    def action_lyrics_later(self) -> None:
+        if not isinstance(self.focused, Input):
+            self._nudge_lyrics(100)
 
     @work(thread=True, group="scraper", exclusive=True)
     def run_scrape(self, raw: str, playlists_only: bool = True):
@@ -1063,8 +1231,8 @@ class SawStreamApp(App):
                 def add_row():
                     self.query_one("#scrape-table", DataTable).add_row(
                         rec["section"],
-                        (rec["playlist"] or "-")[:22],
-                        rec["title"][:48],
+                        Text((rec["playlist"] or "-")[:22]),
+                        Text(rec["title"][:48]),
                         fmt_dur(rec["duration"]),
                     )
                 self.call_from_thread(add_row)
@@ -1100,7 +1268,7 @@ class SawStreamApp(App):
                 progress_cb=lambda m: self.call_from_thread(self.set_status, m),
                 cancel_event=self.scrape_cancel,
             )
-            self.call_from_thread(self.refresh_offline_table)
+            self.call_from_thread(self.scan_library)
             msg = f"ARCHIVED {done} FILES ({failed} ERRORS) -> {dest}"
         except Exception as e:
             msg = f"ARCHIVE ERROR: {e}"
@@ -1109,24 +1277,14 @@ class SawStreamApp(App):
 
     @work(thread=True)
     def download_in_background(self, url: str, audio_only: bool):
-        url = normalize_url(url)
-        self.call_from_thread(self._begin_work, f"DOWNLOADING {'MP3' if audio_only else 'MP4'}...")
-        dest = MUSIC_DIR if audio_only else VIDEO_DIR
-        opts = {"quiet": True, "no_warnings": True, "socket_timeout": 15, "outtmpl": str(dest / "%(title)s [%(id)s].%(ext)s")}
-        if audio_only:
-            opts["format"] = "bestaudio/best"
-            opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "0"}]
-        else:
-            opts["format"] = "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
-        msg = f"SAVED TO {dest}"
+        self.call_from_thread(self._begin_work, f"Downloading {'MP3' if audio_only else 'MP4'}…")
         try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                ydl.download([url])
-            self.call_from_thread(self.refresh_offline_table)
-        except Exception as e:
-            msg = f"DOWNLOAD FAILED: {e}"
-        finally:
-            self.call_from_thread(self._end_work, msg)
+            dest = download(url, audio_only)
+            self.call_from_thread(self.scan_library)
+            message = f"Saved to {dest}"
+        except Exception as error:
+            message = f"Download failed: {error}"
+        self.call_from_thread(self._end_work, message)
 
     def spawn_detached_video(self, url: str, title: str = "") -> None:
         url = normalize_url(url)
@@ -1137,8 +1295,11 @@ class SawStreamApp(App):
             self.set_status(f"[OFFLINE VIDEO] {Path(local_vid).name}")
             return
 
-        cmd = ["mpv", "--no-terminal", "--really-quiet", f"--script-opts=ytdl_hook-ytdl_path={venv_ytdlp_path()}"]
+        from sawstream.cli import ytdlp_hook
+
+        cmd = ["mpv", "--no-terminal", "--really-quiet", ytdlp_hook()]
         if self.settings.get("auto_save_video") and vid_id:
+            VIDEO_DIR.mkdir(parents=True, exist_ok=True)
             out_path = str(VIDEO_DIR / f"{sanitize_filename(title or vid_id)} [{vid_id}].mkv")
             cmd.append(f"--stream-record={out_path}")
             self.set_status(f"WATCHING + SAVING -> ~/Downloads/{Path(out_path).name}")
@@ -1153,6 +1314,7 @@ class SawStreamApp(App):
             subprocess.Popen(["mpv", "--no-terminal", "--really-quiet", local], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.set_status(f"[OFFLINE ANIME] {Path(local).name}")
             return
+        ANIME_DIR.mkdir(parents=True, exist_ok=True)
         cmd = [os.path.expanduser("~/.local/bin/ani-cli")]
         if dub:
             cmd.append("--dub")
@@ -1162,7 +1324,7 @@ class SawStreamApp(App):
         with self.suspend():
             os.system("clear")
             subprocess.run(cmd, cwd=str(ANIME_DIR))
-        self.refresh_offline_table()
+        self.scan_library()
 
     def launch_movie(self, title: str) -> None:
         local = find_offline_file(MOVIE_DIR, exact_title=title)
@@ -1170,6 +1332,7 @@ class SawStreamApp(App):
             subprocess.Popen(["mpv", "--no-terminal", "--really-quiet", local], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.set_status(f"[OFFLINE MOVIE] {Path(local).name}")
             return
+        MOVIE_DIR.mkdir(parents=True, exist_ok=True)
         cmd = [os.path.expanduser("~/.local/bin/lobster")]
         if self.settings.get("auto_save_movies"):
             cmd.append("-d")
@@ -1177,7 +1340,7 @@ class SawStreamApp(App):
         with self.suspend():
             os.system("clear")
             subprocess.run(cmd, cwd=str(MOVIE_DIR))
-        self.refresh_offline_table()
+        self.scan_library()
 
     # --- ACTIONS ---
     def action_switch_tab(self, tab_id: str) -> None:
@@ -1189,18 +1352,33 @@ class SawStreamApp(App):
 
     def action_toggle_pause(self) -> None:
         if not isinstance(self.focused, Input):
+            self._desktop_pause()
+
+    def _desktop_pause(self) -> None:
+        if self.is_loading_track:
+            return
+        state = self.mpv.snapshot_state()
+        if 0 <= self.queue_idx < len(self.queue) and state.get("phase") not in {"loading", "playing"}:
+            self.play_queue_index(self.queue_idx)
+        elif not self.queue:
+            self.set_status("Choose a track or start My Radio.")
+        else:
             self.mpv.toggle_pause()
 
     def action_toggle_mute(self) -> None:
         if not isinstance(self.focused, Input):
             self.mpv.toggle_mute()
 
-    def action_next_track(self) -> None:
-        if not isinstance(self.focused, Input) and self.queue_idx + 1 < len(self.queue):
+    def action_next_track(self, *, from_desktop: bool = False) -> None:
+        if not from_desktop and isinstance(self.focused, Input):
+            return
+        if self.queue_idx + 1 < len(self.queue):
             self.play_queue_index(self.queue_idx + 1)
+        elif self._radio_active and self._radio_loading:
+            self.set_status("Finding more radio tracks…")
 
-    def action_prev_track(self) -> None:
-        if not isinstance(self.focused, Input) and self.queue_idx - 1 >= 0:
+    def action_prev_track(self, *, from_desktop: bool = False) -> None:
+        if (from_desktop or not isinstance(self.focused, Input)) and self.queue_idx > 0:
             self.play_queue_index(self.queue_idx - 1)
 
     def action_seek_back(self) -> None:
@@ -1238,9 +1416,6 @@ class SawStreamApp(App):
         save_settings(self.settings)
         lbl = self._rep_lbl()
         self.query_one("#ctl-repeat", Button).label = lbl
-        mbtn = self.query_one("#m-rep", Button)
-        mbtn.label = lbl
-        mbtn.add_class("on") if nxt != "OFF" else mbtn.remove_class("on")
         self.set_status(f"REPEAT: {nxt}")
 
     def action_shuffle_queue(self) -> None:
@@ -1273,39 +1448,55 @@ class SawStreamApp(App):
             "auto_save_movies": ("#ctl-save-movies", "SAVE MOVIE", "~/Videos/Movies"),
         }
         bid, prefix, folder = btn_map[key]
+        if key == "auto_save_music":
+            self.query_one("#m-save", Button).label = self._lbl(key, prefix)
+            if not self.settings[key]:
+                self.run_worker(self.mpv.cancel_recording, thread=True)
+                if self.current_source_tag == "Streaming + save":
+                    self.current_source_tag = "Streaming"
         btn = self.query_one(bid, Button)
         btn.label = self._lbl(key, prefix)
         btn.add_class("on") if self.settings[key] else btn.remove_class("on")
-        self.set_status(f"{prefix}: {'ON -> ' + folder if self.settings[key] else 'OFF'}")
+        if key == "auto_save_music":
+            self.set_status(f"Save music on from the next stream · {folder}" if self.settings[key] else "Save music off")
+        else:
+            self.set_status(f"{prefix}: {'ON -> ' + folder if self.settings[key] else 'OFF'}")
 
     def load_offline_music(self) -> None:
         tracks = [it for it in scan_offline_library() if it["kind"] == "MUSIC"]
         if not tracks:
             self.set_status("NO OFFLINE SONGS IN ~/Music YET.")
             return
-        self.queue = tracks
-        if not self.minimal_mode:
-            self.action_switch_tab("tab-np")
-        self.play_queue_index(0)
+        self.replace_queue(tracks)
 
-    def _get_yt_selected_or_pasted(self) -> tuple[str, str]:
-        pasted = self.query_one("#yt-input", Input).value.strip()
-        t = self.query_one("#yt-table", DataTable)
-        if self.yt_rows and 0 <= t.cursor_row < len(self.yt_rows):
-            title, _, _, url = self.yt_rows[t.cursor_row]
-            if is_url(pasted) and extract_vid_id(pasted) and extract_vid_id(pasted) != extract_vid_id(url):
-                return pasted, normalize_url(pasted)
-            return title, url
+    def _selected_media(self, *, music: bool) -> tuple[str, str]:
+        prefix, rows = ("music", self.music_rows) if music else ("yt", self.yt_rows)
+        pasted = self.query_one(f"#{prefix}-input", Input).value.strip()
         if is_url(pasted):
             return pasted, normalize_url(pasted)
+        row = self.query_one(f"#{prefix}-table", DataTable).cursor_row
+        if 0 <= row < len(rows):
+            title, _, _, url = rows[row]
+            return title, url
         return "", ""
+
+    def _play_feed_row(self, row: tuple, *, append: bool = False) -> None:
+        title, author, _, url = row
+        video_id = extract_vid_id(url)
+        if not video_id:
+            self.load_and_play_url(url, append_only=append)
+            return
+        track = track_from_video(video_id, title, author, webpage_url=url)
+        if append and self.queue:
+            self.queue.append(track)
+            self.refresh_queue_table()
+            self.set_status(f"Queued {title}")
+        else:
+            self.replace_queue([track])
 
     def _play_offline_item(self, item: dict) -> None:
         if item["kind"] == "MUSIC":
-            self.queue = [item]
-            if not self.minimal_mode:
-                self.action_switch_tab("tab-np")
-            self.play_queue_index(0)
+            self.replace_queue([item])
         else:
             subprocess.Popen(["mpv", "--no-terminal", "--really-quiet", item["local_path"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.set_status(f"[OFFLINE {item['kind']}] {item['title'][:50]}")
@@ -1355,37 +1546,29 @@ class SawStreamApp(App):
         if self.minimal_mode:
             self.set_focus(None)
 
-        if bid in ("ctl-pause", "m-pause"):
-            self.mpv.toggle_pause()
+        if bid in ("ctl-radio", "m-radio", "music-radio"):
+            self.action_radio()
+        elif bid in ("ctl-pause", "m-pause"):
+            self.action_toggle_pause()
         elif bid in ("ctl-next", "m-next"):
-            if self.queue_idx + 1 < len(self.queue):
-                self.play_queue_index(self.queue_idx + 1)
+            self.action_next_track()
         elif bid in ("ctl-prev", "m-prev"):
-            if self.queue_idx - 1 >= 0:
-                self.play_queue_index(self.queue_idx - 1)
-        elif bid in ("ctl-back", "m-back"):
-            self.mpv.seek(-10)
-        elif bid in ("ctl-fwd", "m-fwd"):
-            self.mpv.seek(10)
-        elif bid in ("ctl-repeat", "m-rep"):
+            self.action_prev_track()
+        elif bid == "ctl-repeat":
             self.action_cycle_repeat()
-        elif bid in ("q-shuffle", "m-shuf"):
+        elif bid == "q-shuffle":
             self.action_shuffle_queue()
         elif bid in ("ctl-fav", "m-fav"):
             self.action_favorite_current()
-        elif bid == "m-vdown":
-            self.action_vol_down()
-        elif bid == "m-vup":
-            self.action_vol_up()
         elif bid == "m-vis":
-            self.action_cycle_vis_style()
-        elif bid == "m-theme":
-            self.action_cycle_vis_theme()
+            self._visualizer_enabled = not self._visualizer_enabled
+            self._refresh_visualizer()
+            self.query_one("#m-vis", Button).label = self._vis_lbl() if self._visualizer_enabled else "VIS"
         elif bid == "m-full":
             self._apply_minimal_mode(False)
         elif bid == "ctl-minimal":
             self._apply_minimal_mode(True)
-        elif bid == "ctl-save-music":
+        elif bid in ("ctl-save-music", "m-save"):
             self.action_toggle_save("auto_save_music")
         elif bid == "ctl-save-video":
             self.action_toggle_save("auto_save_video")
@@ -1396,8 +1579,7 @@ class SawStreamApp(App):
         elif bid == "q-favs":
             favs = load_favorites()
             if favs:
-                self.queue = favs
-                self.play_queue_index(0)
+                self.replace_queue(favs)
             else:
                 self.set_status("NO FAVORITES YET (PRESS 'f' WHILE PLAYING).")
         elif bid == "q-del":
@@ -1406,18 +1588,29 @@ class SawStreamApp(App):
                 idx = t.cursor_row
                 self.queue.pop(idx)
                 if idx < self.queue_idx: self.queue_idx -= 1
-                elif idx == self.queue_idx: self.mpv.stop(); self.queue_idx = -1
+                elif idx == self.queue_idx:
+                    self._cancel_radio()
+                    self._play_token += 1
+                    self.mpv.stop()
+                    self._finalize_track(self._play_token - 1)
+                    self.queue_idx = -1
+                    self.is_loading_track = False
+                    self.is_playing_audio = False
                 self.refresh_queue_table()
         elif bid == "q-clear":
+            self._cancel_radio()
+            self._request_target()
+            self._play_token += 1
             self.mpv.stop()
+            self._finalize_track(self._play_token - 1)
             self.queue = []
             self.queue_idx = -1
+            self.is_loading_track = False
             self.is_playing_audio = False
             self.refresh_queue_table()
             self.query_one("#np-thumb", Static).update(idle_artwork())
             self.query_one("#np-title", Static).update("Nothing Playing")
             self.query_one("#np-author", Static).update("Author: --")
-            self.query_one("#np-eq", Static).update("▁" * 44)
             self.query_one("#min-thumb", Static).update(mini_idle_artwork())
             self.query_one("#min-title", Static).update("Nothing Playing")
             self.query_one("#min-author", Static).update("Paste any playlist/song link or drop it straight onto the screen")
@@ -1428,7 +1621,7 @@ class SawStreamApp(App):
             self.query_one("#yt-input", Input).value = ""
             self.load_yt("")
         elif bid in ("yt-play-audio", "yt-play-win", "yt-dl"):
-            title, url = self._get_yt_selected_or_pasted()
+            title, url = self._selected_media(music=False)
             if not url:
                 self.set_status("SELECT A VIDEO OR PASTE A URL FIRST.")
                 return
@@ -1444,15 +1637,16 @@ class SawStreamApp(App):
         elif bid in ("music-offline", "offline-play-all"):
             self.load_offline_music()
         elif bid in ("music-play", "music-queue", "music-dl"):
-            pasted = self.query_one("#music-input", Input).value.strip()
-            t = self.query_one("#music-table", DataTable)
-            url = self.music_rows[t.cursor_row][3] if (self.music_rows and 0 <= t.cursor_row < len(self.music_rows)) else (pasted if is_url(pasted) else "")
+            _, url = self._selected_media(music=True)
             if not url:
-                self.set_status("SELECT A TRACK OR PASTE A URL FIRST.")
-                return
-            if bid == "music-play": self.load_and_play_url(url, append_only=False)
-            elif bid == "music-queue": self.load_and_play_url(url, append_only=True)
-            elif bid == "music-dl": self.download_in_background(url, audio_only=True)
+                self.set_status("Select a track or paste a URL.")
+            elif bid == "music-dl":
+                self.download_in_background(url, audio_only=True)
+            elif is_url(self.query_one("#music-input", Input).value.strip()):
+                self.load_and_play_url(url, append_only=bid == "music-queue")
+            else:
+                row = self.query_one("#music-table", DataTable).cursor_row
+                self._play_feed_row(self.music_rows[row], append=bid == "music-queue")
         elif bid == "anime-search":
             self.load_anime(self.query_one("#anime-input", Input).value.strip())
         elif bid == "anime-home":
@@ -1472,8 +1666,8 @@ class SawStreamApp(App):
             if self.movie_rows and t.cursor_row < len(self.movie_rows):
                 self.launch_movie(self.movie_rows[t.cursor_row][4])
         elif bid == "offline-rescan":
-            self.refresh_offline_table(self.query_one("#offline-filter", Input).value)
-            self.set_status(f"OFFLINE VAULT: {len(self.offline_rows)} FILES")
+            self.scan_library()
+            self.set_status("Scanning offline library…")
         elif bid == "offline-play":
             t = self.query_one("#offline-table", DataTable)
             if self.offline_rows and t.cursor_row < len(self.offline_rows):
@@ -1484,7 +1678,7 @@ class SawStreamApp(App):
                 item = self.offline_rows[t.cursor_row]
                 try:
                     os.remove(item["local_path"])
-                    self.refresh_offline_table(self.query_one("#offline-filter", Input).value)
+                    self.scan_library()
                     self.set_status(f"DELETED: {item['title'][:50]}")
                 except OSError as e:
                     self.set_status(f"DELETE ERROR: {e}")
@@ -1500,9 +1694,7 @@ class SawStreamApp(App):
             self.refresh_scrape_table()
             self.set_status(f"FILTER: {self.scrape_filter} ({len(self.scrape_rows)} ITEMS)")
         elif bid == "scrape-queue" and self.scrape_rows:
-            self.queue = [dict(x) for x in self.scrape_rows]
-            self.action_switch_tab("tab-np")
-            self.play_queue_index(0)
+            self.replace_queue([dict(x) for x in self.scrape_rows])
         elif bid == "scrape-watch":
             t = self.query_one("#scrape-table", DataTable)
             if self.scrape_rows and 0 <= t.cursor_row < len(self.scrape_rows):
@@ -1526,7 +1718,7 @@ class SawStreamApp(App):
             title, _, _, url = self.yt_rows[idx]
             self.spawn_detached_video(url, title=title)
         elif tid == "music-table" and idx < len(self.music_rows):
-            self.load_and_play_url(self.music_rows[idx][3])
+            self._play_feed_row(self.music_rows[idx])
         elif tid == "anime-table" and idx < len(self.anime_rows):
             self.launch_anime(self.anime_rows[idx][4])
         elif tid == "movie-table" and idx < len(self.movie_rows):
@@ -1534,16 +1726,4 @@ class SawStreamApp(App):
         elif tid == "offline-table" and idx < len(self.offline_rows):
             self._play_offline_item(self.offline_rows[idx])
         elif tid == "scrape-table" and idx < len(self.scrape_rows):
-            self.queue = [dict(self.scrape_rows[idx])]
-            self.action_switch_tab("tab-np")
-            self.play_queue_index(0)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(prog="sawstream", description="SawStream Terminal Media Hub")
-    parser.add_argument("-m", "--minimal", action="store_true", help="Start directly in Minimal Visualizer mode")
-    parser.add_argument("target", nargs="?", default="", help="Optional song query or URL to start playing immediately")
-    args = parser.parse_args()
-
-    app = SawStreamApp(start_minimal=args.minimal, initial_target=args.target)
-    app.run()
+            self.replace_queue([dict(self.scrape_rows[idx])])

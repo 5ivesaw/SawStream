@@ -111,6 +111,8 @@ def extract_media_in_process(url: str) -> list[dict]:
 
     # Cap playlist size at 100 so YouTube infinite Radio Mixes (&list=RD...) never hang forever
     opts = {
+        "retries": 1,
+        "extractor_retries": 1,
         "quiet": True,
         "no_warnings": True,
         "extract_flat": "in_playlist",
@@ -164,101 +166,67 @@ def resolve_audio_stream(webpage_url: str) -> dict | None:
         "format": "bestaudio/best",
         "noplaylist": True,
         "skip_download": True,
-        "socket_timeout": 12,
+        "socket_timeout": 7,
+        "retries": 0,
+        "extractor_retries": 0,
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(webpage_url, download=False)
-    if not info:
-        return None
-    if "entries" in info and info["entries"]:
-        info = info["entries"][0]
-    if not info:
+        if info and "entries" in info:
+            info = next((entry for entry in (info["entries"] or []) if entry), None)
+    if not info or not info.get("url"):
         return None
     vid = info.get("id") or extract_vid_id(webpage_url)
     return {
         "id": vid,
-        "stream_url": info.get("url"),
-        "title": info.get("title") or "Unknown Track",
-        "author": info.get("uploader") or info.get("channel") or "Unknown",
+        "stream_url": info["url"],
+        "http_headers": info.get("http_headers") or {},
+        "title": info.get("track") or info.get("title") or "Unknown Track",
+        "author": info.get("artist") or info.get("uploader") or info.get("channel") or "Unknown",
         "duration": info.get("duration") or 0,
         "thumbnail": info.get("thumbnail") or (f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else ""),
         "webpage_url": info.get("webpage_url") or webpage_url,
     }
 
 
-def fetch_yt_feed(query: str = "", music_only: bool = False):
-    """
-    Uses direct in-process yt-dlp FIRST (fast & reliable, never stalls on dead Piped/Invidious mirrors).
-    Falls back to Piped/Invidious mirrors only if yt-dlp fails.
-    """
-    q = (query or "").strip()
-    search_term = f"{q} song audio" if (q and music_only and "audio" not in q.lower()) else (
-        q if q else ("top music hits 2026" if music_only else "trending videos today")
-    )
+def fetch_yt_feed(query: str = "", music_only: bool = False) -> tuple[list, str]:
+    from sawstream.music import music_home, search_music
 
-    # 1. Primary: Direct yt-dlp search (no dead third-party mirrors!)
+    query = query.strip()
+    if not query:
+        tracks = music_home()
+        rows = [(track["title"], track["author"], fmt_dur(track["duration"]), track["webpage_url"]) for track in tracks]
+        return rows, "ENGLISH PICKS"
+    if music_only:
+        try:
+            tracks = search_music(query)
+            if tracks:
+                rows = [(track["title"], track["author"], fmt_dur(track["duration"]), track["webpage_url"]) for track in tracks]
+                return rows, "YOUTUBE MUSIC"
+        except Exception:
+            pass
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+        "socket_timeout": 7,
+        "retries": 0,
+        "extractor_retries": 0,
+    }
+    term = f"{query} official audio" if music_only else query
     try:
-        opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": True,
-            "skip_download": True,
-            "socket_timeout": 10,
-            "ignoreerrors": True,
-        }
         with yt_dlp.YoutubeDL(opts) as ydl:
-            res = ydl.extract_info(f"ytsearch20:{search_term}", download=False)
-        out = []
-        for d in (res.get("entries") or []) if res else []:
-            if not d:
-                continue
-            vid = d.get("id") or extract_vid_id(d.get("url") or "")
-            if not vid:
-                continue
-            out.append((
-                (d.get("title") or "Unknown")[:60],
-                (d.get("channel") or d.get("uploader") or "YouTube")[:24],
-                fmt_dur(d.get("duration", 0)),
-                f"https://www.youtube.com/watch?v={vid}",
-            ))
-        if out:
-            return out, "YT-DLP DIRECT"
-    except Exception:
-        pass
-
-    # 2. Fallback: Piped & Invidious Mirrors (short 3s timeout)
-    for base in PIPED_MIRRORS:
-        try:
-            if q:
-                filt = "music_songs" if music_only else "videos"
-                items = http_json(f"{base}/search?q={urllib.parse.quote(q)}&filter={filt}", timeout=3).get("items", [])
-            else:
-                items = http_json(f"{base}/trending?region=US", timeout=3)
-            out = []
-            for it in items[:20]:
-                vid = it.get("url", "").split("v=")[-1].split("/")[-1]
-                if vid and len(vid) >= 5:
-                    out.append((it.get("title", "Unknown")[:60], it.get("uploaderName", "YouTube")[:24], fmt_dur(it.get("duration", 0)), f"https://www.youtube.com/watch?v={vid}"))
-            if out:
-                return out, f"PIPED ({base.split('//')[1]})"
-        except Exception:
-            continue
-
-    for base in INVIDIOUS_MIRRORS:
-        try:
-            url = f"{base}/api/v1/search?q={urllib.parse.quote(q)}&type=video" if q else f"{base}/api/v1/trending?region=US{'&type=Music' if music_only else ''}"
-            items = http_json(url, timeout=3)
-            out = []
-            for it in items[:20]:
-                vid = it.get("videoId")
-                if vid:
-                    out.append((it.get("title", "Unknown")[:60], it.get("author", "YouTube")[:24], fmt_dur(it.get("lengthSeconds", 0)), f"https://www.youtube.com/watch?v={vid}"))
-            if out:
-                return out, f"INVIDIOUS ({base.split('//')[1]})"
-        except Exception:
-            continue
-
-    return [], "SEARCH FAILED (CHECK CONNECTION)"
+            result = ydl.extract_info(f"ytsearch20:{term}", download=False) or {}
+            rows = [
+                (row.get("title") or "Unknown", row.get("channel") or row.get("uploader") or "YouTube",
+                 fmt_dur(row.get("duration")), f"https://www.youtube.com/watch?v={row['id']}")
+                for row in result.get("entries", []) if row and row.get("id")
+            ]
+        return rows, "YOUTUBE"
+    except yt_dlp.utils.DownloadError:
+        return [], "YOUTUBE UNAVAILABLE"
 
 
 def fetch_anime_feed(query: str = ""):

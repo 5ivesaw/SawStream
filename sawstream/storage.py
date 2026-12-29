@@ -1,15 +1,19 @@
-import glob
+import fcntl
 import json
 import os
 import re
-import shutil
+import stat
+import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-CONFIG_DIR = Path.home() / ".config" / "sawstream"
-CACHE_DIR = Path.home() / ".cache" / "sawstream"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sawstream"
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "sawstream"
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
 THUMB_CACHE = CACHE_DIR / "thumbs"
-PARTIAL_DIR = CACHE_DIR / "partial"
+LYRICS_CACHE = CACHE_DIR / "lyrics"
 
 MUSIC_DIR = Path.home() / "Music"
 VIDEO_DIR = Path.home() / "Downloads"
@@ -19,6 +23,7 @@ MOVIE_DIR = Path.home() / "Videos" / "Movies"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 FAVORITES_FILE = CONFIG_DIR / "favorites.json"
 HISTORY_FILE = CONFIG_DIR / "history.json"
+RADIO_PLAYLISTS_FILE = CONFIG_DIR / "radio_playlists.json"
 
 AUDIO_EXTS = (".mka", ".mp3", ".m4a", ".opus", ".webm", ".ogg", ".flac", ".wav")
 VIDEO_EXTS = (".mkv", ".mp4", ".webm", ".mov", ".avi")
@@ -37,7 +42,7 @@ DEFAULT_SETTINGS = {
 
 
 def ensure_dirs() -> None:
-    for d in (CONFIG_DIR, CACHE_DIR, THUMB_CACHE, PARTIAL_DIR, MUSIC_DIR, VIDEO_DIR, ANIME_DIR, MOVIE_DIR):
+    for d in (CONFIG_DIR, CACHE_DIR, THUMB_CACHE, LYRICS_CACHE, MUSIC_DIR, VIDEO_DIR, ANIME_DIR, MOVIE_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 
@@ -45,22 +50,33 @@ def load_json(path: Path, default):
     try:
         with path.open("r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except (OSError, ValueError):
         return default.copy() if isinstance(default, (dict, list)) else default
 
 
 def save_json(path: Path, data) -> None:
-    ensure_dirs()
-    tmp = path.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    tmp.replace(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+        tmp = Path(file.name)
+        try:
+            json.dump(data, file, indent=2, ensure_ascii=False)
+            file.close()
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def load_settings() -> dict:
-    ensure_dirs()
     cfg = DEFAULT_SETTINGS.copy()
-    cfg.update(load_json(SETTINGS_FILE, {}))
+    saved = load_json(SETTINGS_FILE, {})
+    if isinstance(saved, dict):
+        cfg.update(saved)
+    try:
+        cfg["volume"] = max(0, min(150, int(cfg["volume"])))
+    except (ValueError, TypeError, OverflowError):
+        cfg["volume"] = DEFAULT_SETTINGS["volume"]
+    if cfg["repeat_mode"] not in ("OFF", "ALL", "ONE"):
+        cfg["repeat_mode"] = "OFF"
     return cfg
 
 
@@ -68,15 +84,37 @@ def save_settings(cfg: dict) -> None:
     save_json(SETTINGS_FILE, cfg)
 
 
+def load_radio_playlists() -> list[dict]:
+    data = load_json(RADIO_PLAYLISTS_FILE, [])
+    return [item for item in data if isinstance(item, dict) and item.get("url")] if isinstance(data, list) else []
+
+
+def save_radio_playlists(items: list[dict]) -> None:
+    save_json(RADIO_PLAYLISTS_FILE, items)
+
+
 def sanitize_filename(name: str) -> str:
     cleaned = re.sub(r'[\\/*?:"<>|\r\n\t]+', " ", name or "").strip()
     cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned[:92] or "media"
+    return cleaned[:92].encode()[:180].decode(errors="ignore") or "media"
 
 
 def extract_vid_id(url: str) -> str:
-    m = re.search(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})", url or "")
-    return m.group(1) if m else ""
+    try:
+        parsed = urlsplit(normalize_url(url))
+        host = parsed.hostname
+        path = parsed.path.strip("/").split("/")
+        if host == "youtu.be":
+            candidate = path[0]
+        elif host == "youtube.com" or (host or "").endswith(".youtube.com"):
+            candidate = path[1] if len(path) > 1 and path[0] in {"shorts", "embed", "live"} else (
+                parse_qs(parsed.query).get("v", [""])[0]
+            )
+        else:
+            return ""
+    except ValueError:
+        return ""
+    return candidate if re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate) else ""
 
 
 def is_url(text: str) -> bool:
@@ -86,7 +124,7 @@ def is_url(text: str) -> bool:
 
 def normalize_url(text: str) -> str:
     s = (text or "").strip()
-    if s and not s.startswith(("http://", "https://")):
+    if s and not s.lower().startswith(("http://", "https://")):
         return "https://" + s
     return s
 
@@ -111,64 +149,73 @@ def fmt_size(num_bytes: int) -> str:
     return f"{num_bytes:.1f} TB"
 
 
-def find_offline_file(directory: Path, vid_id: str = "", exact_title: str = "") -> str | None:
-    """
-    Strictly matches offline files so random local files are NEVER accidentally played:
-    - For YouTube/Music: matches ONLY exact `[11-char-ID]` tag in filename.
-    - For Anime/Movies (no vid_id): matches ONLY exact sanitized filename stem.
-    """
-    if not directory.exists():
-        return None
-    if vid_id:
-        needle = f"[{vid_id}]"
-        for p in directory.iterdir():
-            if p.is_file() and p.suffix.lower() in ALL_MEDIA_EXTS and needle in p.name:
-                if p.stat().st_size > 40_000:
-                    return str(p)
-        return None
+TAGGED_VIDEO = re.compile(r"\[([A-Za-z0-9_-]{11})\]")
 
-    if exact_title:
-        target = sanitize_filename(exact_title).lower()
-        if len(target) >= 4:
-            for p in directory.iterdir():
-                if p.is_file() and p.suffix.lower() in ALL_MEDIA_EXTS:
-                    stem = re.sub(r"\s*\[[A-Za-z0-9_-]{11}\]$", "", p.stem).strip().lower()
-                    if stem == target and p.stat().st_size > 40_000:
-                        return str(p)
+
+def _local_media(directory: Path, extensions: tuple[str, ...]):
+    try:
+        for path in directory.iterdir():
+            if path.name.startswith(".sawstream-") or path.suffix.lower() not in extensions:
+                continue
+            try:
+                info = path.stat()
+                if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                    yield path, info
+            except OSError:
+                continue
+    except OSError:
+        return
+
+
+def offline_file_index(directory: Path, extensions: tuple[str, ...] = ALL_MEDIA_EXTS) -> dict[str, str]:
+    files = {}
+    for path, _ in _local_media(directory, extensions):
+        tag = TAGGED_VIDEO.search(path.name)
+        if tag:
+            files.setdefault(tag.group(1), str(path))
+    return files
+
+
+def find_offline_file(directory: Path, vid_id: str = "", exact_title: str = "", *,
+                      extensions: tuple[str, ...] = ALL_MEDIA_EXTS) -> str | None:
+    """Match a saved video ID or an exact sanitized title."""
+    if vid_id:
+        token = f"[{vid_id}]"
+        return next((str(path) for path, _ in _local_media(directory, extensions) if token in path.name), None)
+    target = sanitize_filename(exact_title).lower() if exact_title else ""
+    if len(target) >= 4:
+        for path, _ in _local_media(directory, extensions):
+            stem = re.sub(r"\s*\[[A-Za-z0-9_-]{11}\]$", "", path.stem).strip().lower()
+            if stem == target:
+                return str(path)
     return None
 
 
 def make_partial_record_path(title: str, vid_id: str = "") -> tuple[str, str]:
-    ensure_dirs()
+    MUSIC_DIR.mkdir(parents=True, exist_ok=True)
     safe = sanitize_filename(title)
-    tag = f" [{vid_id}]" if vid_id else ""
+    tag = f" [{vid_id}]" if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid_id or "") else ""
     filename = f"{safe}{tag}.mka"
-    return str(PARTIAL_DIR / f".rec_{os.getpid()}_{filename}"), str(MUSIC_DIR / filename)
+    # Staging in the destination directory keeps the final rename atomic on any filesystem.
+    with tempfile.NamedTemporaryFile(prefix=".sawstream-", suffix=".partial.mka", dir=MUSIC_DIR, delete=False) as file:
+        partial = file.name
+    return partial, str(MUSIC_DIR / filename)
 
 
 def commit_partial_recording(partial_path: str, final_path: str, completed: bool) -> bool:
-    if not partial_path or not os.path.exists(partial_path):
+    if not partial_path:
         return False
     try:
-        size = os.path.getsize(partial_path)
-        if completed and size > 40_000:
-            shutil.move(partial_path, final_path)
+        if completed and os.path.getsize(partial_path) > 0:
+            os.replace(partial_path, final_path)
             return True
-        os.remove(partial_path)
+    except OSError:
+        pass
+    try:
+        Path(partial_path).unlink(missing_ok=True)
     except OSError:
         pass
     return False
-
-
-def cleanup_stale_partials() -> None:
-    if not PARTIAL_DIR.exists():
-        return
-    for p in PARTIAL_DIR.iterdir():
-        try:
-            if p.is_file():
-                p.unlink()
-        except OSError:
-            pass
 
 
 def scan_offline_library() -> list[dict]:
@@ -181,15 +228,9 @@ def scan_offline_library() -> list[dict]:
     ]
     items = []
     for kind, folder, exts in sources:
-        if not folder.exists():
-            continue
-        for p in sorted(folder.iterdir(), key=lambda x: x.stat().st_mtime if x.is_file() else 0, reverse=True):
-            if not p.is_file() or p.suffix.lower() not in exts:
-                continue
-            size = p.stat().st_size
-            if size < 40_000:
-                continue
-            m = re.search(r"\[([A-Za-z0-9_-]{11})\]", p.name)
+        for p, stat in sorted(_local_media(folder, exts), key=lambda item: item[1].st_mtime, reverse=True):
+            size = stat.st_size
+            m = TAGGED_VIDEO.search(p.name)
             vid = m.group(1) if m else ""
             clean = re.sub(r"\s*\[[A-Za-z0-9_-]{11}\]$", "", p.stem)
             items.append({
@@ -207,44 +248,57 @@ def scan_offline_library() -> list[dict]:
 
 
 def load_favorites() -> list[dict]:
-    return load_json(FAVORITES_FILE, [])
+    return _track_list(FAVORITES_FILE)
+
+
+def load_history() -> list[dict]:
+    return _track_list(HISTORY_FILE)
+
+
+def _track_list(path: Path) -> list[dict]:
+    rows = load_json(path, [])
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+@contextmanager
+def _track_update(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield _track_list(path)
+
+
+def _track_key(track: dict):
+    return track.get("id") or track.get("webpage_url") or track.get("local_path") or track.get("title")
+
+
+def _track_entry(track: dict) -> dict:
+    return {
+        "id": track.get("id", ""),
+        "title": track.get("title", "Unknown"),
+        "author": track.get("author", "Unknown"),
+        "duration": track.get("duration", 0),
+        "thumbnail": track.get("thumbnail", ""),
+        "webpage_url": track.get("webpage_url", ""),
+        "local_path": track.get("local_path", ""),
+    }
 
 
 def toggle_favorite(track: dict) -> bool:
-    favs = load_favorites()
-    key = track.get("id") or track.get("webpage_url") or track.get("local_path") or track.get("title")
-    for i, f in enumerate(favs):
-        fkey = f.get("id") or f.get("webpage_url") or f.get("local_path") or f.get("title")
-        if fkey == key:
-            favs.pop(i)
-            save_json(FAVORITES_FILE, favs)
-            return False
-    favs.insert(0, {
-        "id": track.get("id", ""),
-        "title": track.get("title", "Unknown"),
-        "author": track.get("author", "Unknown"),
-        "duration": track.get("duration", 0),
-        "thumbnail": track.get("thumbnail", ""),
-        "webpage_url": track.get("webpage_url", ""),
-        "local_path": track.get("local_path", ""),
-    })
-    save_json(FAVORITES_FILE, favs[:250])
-    return True
+    key = _track_key(track)
+    with _track_update(FAVORITES_FILE) as favorites:
+        remaining = [favorite for favorite in favorites if _track_key(favorite) != key]
+        added = len(remaining) == len(favorites)
+        if added:
+            remaining.insert(0, _track_entry(track))
+        save_json(FAVORITES_FILE, remaining[:250])
+        return added
 
 
 def record_history(track: dict) -> None:
-    hist = load_json(HISTORY_FILE, [])
-    entry = {
-        "id": track.get("id", ""),
-        "title": track.get("title", "Unknown"),
-        "author": track.get("author", "Unknown"),
-        "duration": track.get("duration", 0),
-        "thumbnail": track.get("thumbnail", ""),
-        "webpage_url": track.get("webpage_url", ""),
-        "local_path": track.get("local_path", ""),
-        "played_at": int(time.time()),
-    }
-    key = entry["id"] or entry["webpage_url"] or entry["local_path"] or entry["title"]
-    hist = [h for h in hist if (h.get("id") or h.get("webpage_url") or h.get("local_path") or h.get("title")) != key]
-    hist.insert(0, entry)
-    save_json(HISTORY_FILE, hist[:100])
+    key = _track_key(track)
+    entry = _track_entry(track)
+    entry["played_at"] = int(time.time())
+    with _track_update(HISTORY_FILE) as history:
+        remaining = [previous for previous in history if _track_key(previous) != key]
+        save_json(HISTORY_FILE, [entry, *remaining[:99]])

@@ -6,4 +6,7 @@ python3 -m venv "$VENV"
 "$VENV/bin/pip" install -q --upgrade pip
 "$VENV/bin/pip" install -q -e "$(cd "$(dirname "$0")" && pwd)"
 ln -sf "$VENV/bin/sawstream" "$HOME/.local/bin/sawstream"
-echo "Installed SawStream! Run 'sawstream' to launch."
+if [[ ! -e "$HOME/.local/bin/yt" && ! -L "$HOME/.local/bin/yt" ]]; then
+    ln -s "$VENV/bin/yt" "$HOME/.local/bin/yt"
+fi
+echo "Installed SawStream. Run 'sawstream' or 'yt' to launch."
