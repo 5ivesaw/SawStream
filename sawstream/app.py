@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
+from urllib.parse import urlencode
 
 from textual import events, on, work
 from textual.app import App, ComposeResult
@@ -428,23 +429,25 @@ class SawStreamApp(App):
 
             with TabPane("4: ANIME", id="tab-anime"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Search Anime (AniList + Jikan/MAL)...", id="anime-input")
+                    yield Input(placeholder="Search Anime (AniList + MyAnimeList + Kitsu)...", id="anime-input")
                     yield Button("SEARCH", id="anime-search", classes="primary")
                     yield Button("TRENDING", id="anime-home")
                 yield DataTable(id="anime-table", cursor_type="row")
                 with Horizontal(classes="actions"):
                     yield Button("WATCH SUB", id="anime-sub", classes="primary")
                     yield Button("WATCH DUB", id="anime-dub")
+                    yield Button("WHERE TO WATCH", id="anime-where")
                     yield Button(self._lbl("auto_save_anime", "SAVE ANIME"), id="ctl-save-anime", classes="on" if self.settings["auto_save_anime"] else "")
 
             with TabPane("5: MOVIES", id="tab-movies"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Search Movies or TV Series (YTS + TVMaze)...", id="movie-input")
+                    yield Input(placeholder="Search Movies or TV Series (IMDb + YTS + TVMaze)...", id="movie-input")
                     yield Button("SEARCH", id="movie-search", classes="primary")
                     yield Button("TRENDING", id="movie-home")
                 yield DataTable(id="movie-table", cursor_type="row")
                 with Horizontal(classes="actions"):
                     yield Button("STREAM MOVIE/TV", id="movie-stream", classes="primary")
+                    yield Button("WHERE TO WATCH", id="movie-where")
                     yield Button(self._lbl("auto_save_movies", "SAVE MOVIE"), id="ctl-save-movies", classes="on" if self.settings["auto_save_movies"] else "")
 
             with TabPane("6: OFFLINE", id="tab-offline"):
@@ -1372,6 +1375,24 @@ class SawStreamApp(App):
         cmd.append(url)
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _where_to_watch(self, title: str) -> None:
+        region = os.getenv("SAWSTREAM_REGION", "us").lower()
+        if not re.fullmatch("[a-z]{2}", region):
+            region = "us"
+        self.open_url(f"https://www.justwatch.com/{region}/search?" + urlencode({"q": title}))
+        self.set_status(f"Opening JustWatch ({region.upper()}) · {title}")
+
+    def _run_helper(self, cmd, folder):
+        try:
+            with self.suspend():
+                result = subprocess.run(cmd, cwd=str(folder))
+        except (OSError, KeyboardInterrupt):
+            self.set_status("Player unavailable or interrupted · Try WHERE TO WATCH")
+        else:
+            self.set_status("Player closed · Try WHERE TO WATCH for other providers" if not result.returncode
+                            else "Player exited unsuccessfully · Try WHERE TO WATCH")
+        self.scan_library()
+
     def launch_anime(self, title: str, dub: bool = False) -> None:
         local = find_offline_file(ANIME_DIR, exact_title=title)
         if local:
@@ -1381,18 +1402,16 @@ class SawStreamApp(App):
         ANIME_DIR.mkdir(parents=True, exist_ok=True)
         helper = shutil.which("ani-cli")
         if not helper:
-            self.set_status("Install ani-cli and add it to PATH to stream this title")
+            self.set_status("Install ani-cli or choose WHERE TO WATCH")
             return
         cmd = [helper]
         if dub:
             cmd.append("--dub")
         if self.settings.get("auto_save_anime"):
             cmd.append("-d")
-        cmd.append(title)
-        with self.suspend():
-            os.system("cls" if os.name == "nt" else "clear")
-            subprocess.run(cmd, cwd=str(ANIME_DIR))
-        self.scan_library()
+        # ani-cli treats a leading hyphen as a command-line option.
+        cmd.append(" " + title if title.startswith("-") else title)
+        self._run_helper(cmd, ANIME_DIR)
 
     def launch_movie(self, title: str) -> None:
         local = find_offline_file(MOVIE_DIR, exact_title=title)
@@ -1403,16 +1422,14 @@ class SawStreamApp(App):
         MOVIE_DIR.mkdir(parents=True, exist_ok=True)
         helper = shutil.which("lobster")
         if not helper:
-            self.set_status("Install lobster and add it to PATH to stream this title")
+            self.set_status("Install lobster or choose WHERE TO WATCH")
             return
         cmd = [helper]
         if self.settings.get("auto_save_movies"):
             cmd.append("-d")
-        cmd.append(title)
-        with self.suspend():
-            os.system("cls" if os.name == "nt" else "clear")
-            subprocess.run(cmd, cwd=str(MOVIE_DIR))
-        self.scan_library()
+        # End option parsing so -d cannot consume the title as a directory.
+        cmd.extend(["--", title])
+        self._run_helper(cmd, MOVIE_DIR)
 
     # --- ACTIONS ---
     def action_switch_tab(self, tab_id: str) -> None:
@@ -1725,6 +1742,15 @@ class SawStreamApp(App):
             else:
                 row = self.query_one("#music-table", DataTable).cursor_row
                 self._play_feed_row(self.music_rows[row], append=bid == "music-queue")
+        elif bid in ("anime-where", "movie-where"):
+            kind = bid.split("-")[0]
+            rows = self.anime_rows if kind == "anime" else self.movie_rows
+            index = self.query_one(f"#{kind}-table", DataTable).cursor_row
+            title = rows[index][4] if 0 <= index < len(rows) else self.query_one(f"#{kind}-input", Input).value.strip()
+            if title:
+                self._where_to_watch(title)
+            else:
+                self.set_status("Search for a title first")
         elif bid == "anime-search":
             self.load_anime(self.query_one("#anime-input", Input).value.strip())
         elif bid == "anime-home":

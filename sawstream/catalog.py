@@ -12,6 +12,12 @@ _lock = threading.Lock()
 _retry_after = {}
 
 
+def mark_online(url):
+    """A successful manual probe ends the host's cooldown immediately."""
+    with _lock:
+        _retry_after.pop(urlsplit(url).hostname, None)
+
+
 def request(fetch, url, *args, **kwargs):
     host = urlsplit(url).hostname
     with _lock:

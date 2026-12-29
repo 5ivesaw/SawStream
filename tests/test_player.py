@@ -108,3 +108,23 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(player.snapshot_state()["phase"], "eof")
             finally:
                 player.shutdown()
+
+
+class ExternalPlayerTests(unittest.TestCase):
+    def test_movie_title_is_not_consumed_by_download_flag(self):
+        with tempfile.TemporaryDirectory() as folder, patch("sawstream.app.MOVIE_DIR", Path(folder)), \
+                patch("sawstream.app.shutil.which", return_value="lobster"):
+            app = SawStreamApp(save=False)
+            self.addCleanup(app.mpv.shutdown)
+            app.settings["auto_save_movies"] = True
+            with patch.object(app, "_run_helper") as helper:
+                app.launch_movie("Movie title")
+                helper.assert_called_once_with(["lobster", "-d", "--", "Movie title"], Path(folder))
+
+    def test_watch_link(self):
+        app = SawStreamApp(save=False)
+        self.addCleanup(app.mpv.shutdown)
+        with patch.dict("os.environ", SAWSTREAM_REGION="GB"), patch.object(app, "open_url") as browser, \
+                patch.object(app, "set_status"):
+            app._where_to_watch("A & B")
+            browser.assert_called_once_with("https://www.justwatch.com/gb/search?q=A+%26+B")

@@ -251,7 +251,7 @@ def export_channel_scrape(data: dict) -> Path:
 
 def archive_channel_media(data: dict, audio_only: bool = True, progress_cb=None, cancel_event=None):
     dest = export_channel_scrape(data)
-    arch = str(dest / "archive.txt")
+    arch = str(dest / ("archive-mp3.txt" if audio_only else "archive-mkv.txt"))
     done, failed, seen = 0, 0, set()
     jobs = [(f"Playlists/{sanitize_filename(p['title'])}/{i:03d} - ", v) for p in data.get("playlists", []) for i, v in enumerate(p.get("videos", []), 1)]
     jobs += [(f"{it['section'].title()}/", it) for it in data.get("items", []) if it.get("section") not in ("PLAYLISTS", "RELEASES")]
@@ -275,6 +275,7 @@ def archive_channel_media(data: dict, audio_only: bool = True, progress_cb=None,
             opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "0"}]
         else:
             opts["merge_output_format"] = "mkv"
+            opts["postprocessors"] = [{"key": "FFmpegVideoRemuxer", "preferedformat": "mkv"}]
         try:
             with yt_dlp.YoutubeDL(opts) as y:
                 if y.download([v["webpage_url"]]) == 0:

@@ -61,7 +61,7 @@ python -c "import urllib.request as u; exec(u.urlopen('https://raw.githubusercon
 
 This executes [install.py](install.py) from main. It installs into a per-user virtual environment, checks for mpv, FFmpeg and Deno, and invokes WinGet, Homebrew, apt, pacman or dnf where available. Linux can use npm for Deno. System packages may require administrator approval. Reopen your terminal and run `sawstream --doctor` to check PATH. The installer preserves existing launchers. From a checkout use `python install.py --local` for editable development.
 
-The deck and Lite player use mpv named pipes on Windows and Unix sockets elsewhere. Linux desktop controls require MPRIS and live visualization uses PulseAudio or PipeWire. Anime and movie streaming need optional `ani-cli` and `lobster` executables on PATH. Catalog searches work without them.
+The deck and Lite player use mpv named pipes on Windows and Unix sockets elsewhere. Linux desktop controls require MPRIS and live visualization uses PulseAudio or PipeWire. Anime and movie streaming need optional `ani-cli` and `lobster` executables on PATH. Catalog searches work without them. **Where to watch** opens a JustWatch search in the browser for the selected title. Set `SAWSTREAM_REGION` to a supported two-letter country code to change the default US catalog.
 
 ## Music and gaming
 
@@ -120,6 +120,6 @@ GPL-3.0-or-later © [5saw (5ivesaw)](https://github.com/5ivesaw)
 Open tab **8** to probe actual metadata endpoints and view latency, HTTP failures and invalid responses. A successful search check cannot guarantee that a particular stream will play.
 
 - Music search tries YouTube Music first. YouTube searches use yt-dlp and fall back to Piped and Invidious. Public search mirrors receive the search term when earlier providers fail. Only video IDs are used to build playback links. You can set `SAWSTREAM_PIPED` and `SAWSTREAM_INVIDIOUS` to comma-separated HTTPS origins, or set both to empty strings to disable third-party YouTube search fallback.
-- Anime uses AniList, Jikan and Kitsu. Movie and TV queries try IMDb, YTS catalogs and TVMaze. The external playback helpers have their own provider availability.
+- Anime uses AniList, MyAnimeList and Kitsu. Movie and TV queries try IMDb, YTS catalogs and TVMaze. The external playback helpers have their own provider availability.
 - After transport failures the catalog skips a failing host for 90 seconds. Up to 100 successful result sets are cached under the SawStream cache directory in `catalog/`. Results refresh after five minutes and can be reused for seven days if a search returns nothing. Cached metadata does not make video or audio playable offline.
 - The deck refreshes a failed stream once on startup. For persistent failures check `sawstream --doctor` and rerun the installer to update dependencies.

@@ -151,11 +151,19 @@ def fetch_playlist(url: str) -> dict:
             tracks = unique_tracks(_music_track(song) for song in (data or {}).get("tracks") or [])
         except Exception:
             tracks = []
-    if not tracks:
+    # YouTube Music can silently omit non-music videos from a public list.
+    if not tracks or (playlist_id and urlsplit(clean_url).hostname != "music.youtube.com"):
         from sawstream.mirrors import extract_media_in_process
 
-        extracted = extract_media_in_process(clean_url)
-        tracks = unique_tracks(_music_track(song) for song in extracted)
+        try:
+            extracted = extract_media_in_process(clean_url)
+        except Exception:
+            if not tracks:
+                raise
+        else:
+            videos = unique_tracks(_music_track(song) for song in extracted)
+            first, second = (videos, tracks) if len(videos) > len(tracks) else (tracks, videos)
+            tracks = unique_tracks([*first, *second])
     if not tracks:
         raise RuntimeError(f"No playable tracks found in playlist: {url}")
     return {

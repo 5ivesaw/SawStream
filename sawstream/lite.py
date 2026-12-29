@@ -271,5 +271,7 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
         elif fd is not None:
             loop.remove_reader(fd)
             termios.tcsetattr(fd, termios.TCSADRAIN, terminal)
-        desktop.close()
-        player.shutdown()
+        try:
+            await desktop.disconnect()
+        finally:
+            player.shutdown()

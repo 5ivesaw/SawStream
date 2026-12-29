@@ -20,8 +20,8 @@ def _hosts(name, defaults):
                               if re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/?", host.strip())))[:6]
 
 
-PIPED_MIRRORS = _hosts("PIPED", ["https://api.piped.private.coffee"])
-INVIDIOUS_MIRRORS = _hosts("INVIDIOUS", ["https://inv.nadeko.net", "https://yewtu.be"])
+PIPED_MIRRORS = _hosts("PIPED", ["https://api.piped.private.coffee", "https://pipedapi.ducks.party"])
+INVIDIOUS_MIRRORS = _hosts("INVIDIOUS", ["https://invidious.materialio.us"])
 YTS_MIRRORS = ["https://yts.lt/api/v2", "https://yts.am/api/v2"]
 
 
@@ -208,9 +208,10 @@ def _extract_audio(webpage_url, preferred="bestaudio/best"):
     }
 
 
-def _mirror_search(base, term, piped):
+def _mirror_search(base, term, piped, *, probe=False):
     route = "/search?filter=videos&q=" if piped else "/api/v1/search?type=video&q="
-    data = http_json(base + route + urllib.parse.quote(term, safe=""), timeout=3)
+    fetch = _json_request if probe else http_json
+    data = fetch(base + route + urllib.parse.quote(term, safe=""), timeout=5 if probe else 3)
     entries = data.get("items", []) if piped else data
     rows = []
     for item in entries:
@@ -277,6 +278,24 @@ def fetch_yt_feed(query: str = "", music_only: bool = False) -> tuple[list, str]
     return [], "YOUTUBE UNAVAILABLE"
 
 
+def _mal_search(query, *, probe=False):
+    params = urllib.parse.urlencode({"type": "anime", "keyword": query})
+    fetch = _json_request if probe else http_json
+    data = fetch("https://myanimelist.net/search/prefix.json?" + params)
+    rows = []
+    for category in data["categories"]:
+        if category.get("type") != "anime":
+            continue
+        for item in category["items"]:
+            title = item.get("name")
+            if not isinstance(title, str) or not title:
+                continue
+            info = item.get("payload") or {}
+            rows.append((title[:56], str(info.get("episodes") or "?"),
+                         str(info.get("score") or "--"), str(info.get("status") or "--"), title))
+    return rows[:25]
+
+
 @catalog.cached_feed
 def fetch_anime_feed(query: str = ""):
     try:
@@ -296,16 +315,14 @@ def fetch_anime_feed(query: str = ""):
     except Exception:
         pass
 
-    try:
-        url = f"https://api.jikan.moe/v4/anime?q={urllib.parse.quote(query)}&limit=25" if query else "https://api.jikan.moe/v4/top/anime?filter=airing&limit=25"
-        out = []
-        for it in http_json(url, timeout=6).get("data", []):
-            t = it.get("title_english") or it.get("title") or "Unknown"
-            out.append((t[:56], str(it.get("episodes") or "?"), str(it.get("score") or "--"), (it.get("status") or "AIRING")[:16], t))
-        if out:
-            return out, "JIKAN / MAL API"
-    except Exception:
-        pass
+    if query:
+        try:
+            rows = _mal_search(query)
+            if rows:
+                return rows, "MYANIMELIST"
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+
     try:
         params = {"page[limit]": 20, **({"filter[text]": query} if query else {"sort": "-userCount"})}
         data = http_json("https://kitsu.io/api/edge/anime?" + urllib.parse.urlencode(params))
@@ -362,25 +379,33 @@ def ping_all_mirrors() -> list[tuple[str, str, str, str]]:
     # Use public metadata probes, never the user's query or listening history.
     endpoints = [
         ("ANILIST", "https://graphql.anilist.co", b'{"query":"{Media(id:1,type:ANIME){id}}"}', lambda d: d["data"]["Media"]["id"]),
-        ("JIKAN", "https://api.jikan.moe/v4/top/anime?limit=1", None, lambda d: d["data"][0]["title"]),
+        ("MYANIMELIST", "https://myanimelist.net", None, None),
         ("KITSU", "https://kitsu.io/api/edge/anime?page%5Blimit%5D=1", None, lambda d: d["data"][0]["attributes"]["canonicalTitle"]),
         ("IMDb", "https://v3.sg.media-imdb.com/suggestion/m/matrix.json", None, lambda d: d["d"][0]["l"]),
         ("TVMAZE", "https://api.tvmaze.com/shows/1", None, lambda d: d["name"]),
     ]
     endpoints.extend(("YTS", host + "/list_movies.json?limit=1", None, lambda d: d["data"]["movies"][0]["title"]) for host in YTS_MIRRORS)
-    endpoints.extend(("PIPED", host + "/search?q=nasa&filter=videos", None, lambda d: d["items"][0]["title"]) for host in PIPED_MIRRORS)
-    endpoints.extend(("INVIDIOUS", host + "/api/v1/search?q=nasa&type=video", None, lambda d: d[0]["videoId"]) for host in INVIDIOUS_MIRRORS)
+    endpoints.extend(("PIPED", host, None, None) for host in PIPED_MIRRORS)
+    endpoints.extend(("INVIDIOUS", host, None, None) for host in INVIDIOUS_MIRRORS)
 
     def probe(item):
         service, url, payload, valid = item
         start = time.monotonic()
         try:
-            status = "ONLINE" if valid(_json_request(url, payload, timeout=5)) else "INVALID"
+            if service == "MYANIMELIST":
+                ok = _mal_search("akira", probe=True)
+            elif service in ("PIPED", "INVIDIOUS"):
+                ok = _mirror_search(url, "nasa", service == "PIPED", probe=True)
+            else:
+                ok = valid(_json_request(url, payload, timeout=5))
+            if ok:
+                catalog.mark_online(url)
+            status = "ONLINE" if ok else "INVALID"
         except urllib.error.HTTPError as error:
             status = f"HTTP {error.code}"
         except OSError:
             status = "OFFLINE"
-        except (KeyError, ValueError, TypeError, IndexError):
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError):
             status = "INVALID"
         return service, urllib.parse.urlsplit(url).hostname, status, f"{int((time.monotonic()-start)*1000)} ms"
 

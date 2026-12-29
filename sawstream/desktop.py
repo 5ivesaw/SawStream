@@ -69,7 +69,8 @@ class DesktopPlayer(ServiceInterface):
             bus = await MessageBus().connect()
             bus.export("/org/mpris/MediaPlayer2", DesktopRoot())
             bus.export("/org/mpris/MediaPlayer2", self)
-            await bus.request_name(f"org.mpris.MediaPlayer2.sawstream.instance{os.getpid()}")
+            self.bus_name = f"org.mpris.MediaPlayer2.sawstream.instance{os.getpid()}"
+            await bus.request_name(self.bus_name)
             self.bus = bus
         except asyncio.CancelledError:
             if bus:
@@ -78,6 +79,17 @@ class DesktopPlayer(ServiceInterface):
         except Exception:
             if bus:
                 bus.disconnect()
+
+    async def disconnect(self):
+        # A Stop request can end Lite immediately. Release the name after
+        # pending method replies have reached the bus, then close the socket.
+        if self.bus:
+            try:
+                await asyncio.wait_for(self.bus.release_name(self.bus_name), timeout=.5)
+            except Exception:
+                pass
+            finally:
+                self.close()
 
     def close(self):
         if self.bus:
@@ -275,7 +287,8 @@ class DesktopPlayer(ServiceInterface):
 
 def _is_standard_image(path: Path) -> bool:
     try:
-        head = path.read_bytes()[:8]
+        with path.open("rb") as image:
+            head = image.read(8)
         return head.startswith(b"\xff\xd8") or head.startswith(b"\x89PNG\r\n\x1a\n")
     except OSError:
         return False

@@ -57,3 +57,32 @@ class FallbackTests(unittest.TestCase):
         with patch.object(mirrors, "_extract_audio", side_effect=[None, {"id": "abcdefghijk"}]) as resolve:
             self.assertEqual(mirrors.resolve_audio_stream("https://youtu.be/abcdefghijk")["id"], "abcdefghijk")
             self.assertIn("abcdefghijk", resolve.call_args.args[0])
+
+    def test_mal_fallback(self):
+        item = {"name": "Akira", "payload": {"score": "8.16", "status": "Finished Airing"}}
+        data = {"categories": [{"type": "anime", "items": [item]}]}
+        with patch.object(mirrors, "http_json", side_effect=[TimeoutError(), data]):
+            rows, source = mirrors.fetch_anime_feed("akira")
+            self.assertEqual(source, "MYANIMELIST")
+            self.assertEqual(rows[0], ("Akira", "?", "8.16", "Finished Airing", "Akira"))
+
+    def test_probe_recovers_during_backoff(self):
+        host = "https://mirror.test"
+        with patch.object(mirrors, "INVIDIOUS_MIRRORS", [host]), \
+                patch.object(mirrors, "_json_request", side_effect=TimeoutError()):
+            with self.assertRaises(TimeoutError):
+                mirrors._mirror_search(host, "test", False)
+            data = [{"title": "Example", "videoId": "abcdefghijk"}]
+            with patch.object(mirrors, "_json_request", return_value=data):
+                self.assertEqual(mirrors.ping_all_mirrors()[-1][2], "ONLINE")
+                self.assertEqual(len(mirrors._mirror_search(host, "test", False)), 1)
+
+    def test_public_playlist_includes_non_music_videos(self):
+        from sawstream import music
+        first = music.track_from_video("abcdefghijk", "First")
+        second = music.track_from_video("ABCDEFGHIJK", "Second")
+        with patch.object(music, "_music_client") as client, \
+                patch.object(mirrors, "extract_media_in_process", return_value=[first, second]):
+            client.return_value.__enter__.return_value.get_playlist.return_value = {"tracks": [first]}
+            result = music.fetch_playlist("https://www.youtube.com/playlist?list=PLexample")
+            self.assertEqual([row["title"] for row in result["tracks"]], ["First", "Second"])
