@@ -114,3 +114,12 @@ MP3 downloads go to `~/Music`. MP4 downloads go to `~/Downloads`.
 ## License
 
 GPL-3.0-or-later © [5saw (5ivesaw)](https://github.com/5ivesaw)
+
+## Provider fallback and diagnostics
+
+Open tab **8** to probe actual metadata endpoints and view latency, HTTP failures and invalid responses. A successful search check cannot guarantee that a particular stream will play.
+
+- Music search tries YouTube Music first. YouTube searches use yt-dlp and fall back to Piped and Invidious. Public search mirrors receive the search term when earlier providers fail. Only video IDs are used to build playback links. You can set `SAWSTREAM_PIPED` and `SAWSTREAM_INVIDIOUS` to comma-separated HTTPS origins, or set both to empty strings to disable third-party YouTube search fallback.
+- Anime uses AniList, Jikan and Kitsu. Movie and TV queries try IMDb, YTS catalogs and TVMaze. The external playback helpers have their own provider availability.
+- After transport failures the catalog skips a failing host for 90 seconds. Up to 100 successful result sets are cached under the SawStream cache directory in `catalog/`. Results refresh after five minutes and can be reused for seven days if a search returns nothing. Cached metadata does not make video or audio playable offline.
+- The deck refreshes a failed stream once on startup. For persistent failures check `sawstream --doctor` and rerun the installer to update dependencies.

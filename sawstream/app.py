@@ -358,7 +358,7 @@ class SawStreamApp(App):
     def _end_work(self, msg: str = "") -> None:
         self._busy_count = max(0, self._busy_count - 1)
         if msg:
-            self.query_one("#status-bar", Static).update(msg)
+            self.set_status(msg)
             if self.minimal_mode and self.queue_idx < 0:
                 self.query_one("#min-info", Static).update(msg[:96])
         if self._busy_count == 0:
@@ -714,6 +714,9 @@ class SawStreamApp(App):
         elif tid == "tab-music" and not self.music_rows:
             self._loaded_tabs.add(tid)
             self.load_music("")
+        elif tid == "tab-mirrors":
+            self._loaded_tabs.add(tid)
+            self.check_mirrors()
         elif tid == "tab-anime" and not self.anime_rows:
             self._loaded_tabs.add(tid)
             self.load_anime("")
@@ -789,6 +792,11 @@ class SawStreamApp(App):
             for selector in ("#m-pause", "#ctl-pause"):
                 self.query_one(selector, Button).label = "PLAY"
             self._finalize_track(self._play_token)
+            if phase == "error" and self._pending_stream_retry and not state.get("pos"):
+                self._prefetch = None
+                self.play_queue_index(self.queue_idx, retry=True)
+                self.set_status("Stream failed · Refreshing playback URL once…")
+                return
             if phase == "error":
                 self._track_failed(state.get("error", "Playback failed"))
             else:
@@ -798,6 +806,7 @@ class SawStreamApp(App):
             return
         if self._pending_first_frame:
             self._pending_first_frame = False
+            self._pending_stream_retry = False
             self._radio_failures = 0
             self._save_history(self._active_track)
             self.set_status(f"Playing {self._active_track['title']}")
@@ -1019,43 +1028,28 @@ class SawStreamApp(App):
         table.clear()
         table.add_rows((Text(title[:60]), Text(artist[:24]), duration) for title, artist, duration, _ in rows)
 
-    @work(thread=True, group="anime", exclusive=True)
-    def load_anime(self, query: str):
-        self.call_from_thread(self._begin_work, f"FETCHING ANIME: {query or 'TRENDING'}...")
-        msg = "ANIME READY"
-        try:
-            rows, src = fetch_anime_feed(query)
-            self.anime_rows = rows
-            def update():
-                t = self.query_one("#anime-table", DataTable)
-                t.clear()
-                for r in rows:
-                    t.add_row(*(Text(str(cell)) for cell in r[:4]))
-            self.call_from_thread(update)
-            msg = f"ANIME: {len(rows)} TITLES ({src})"
-        except Exception as e:
-            msg = f"ANIME ERROR: {e}"
-        finally:
-            self.call_from_thread(self._end_work, msg)
+    @work(group="anime", exclusive=True)
+    async def load_anime(self, query: str):
+        await self._catalog_results("anime", query, fetch_anime_feed)
 
-    @work(thread=True, group="movies", exclusive=True)
-    def load_movies(self, query: str):
-        self.call_from_thread(self._begin_work, f"FETCHING MOVIES: {query or 'TRENDING'}...")
-        msg = "MOVIES READY"
+    @work(group="movies", exclusive=True)
+    async def load_movies(self, query: str):
+        await self._catalog_results("movie", query, fetch_movies_feed)
+
+    async def _catalog_results(self, kind, query, fetch):
+        self._begin_work(f"Searching {kind} catalog · {query or 'Trending'}")
+        message = ""
         try:
-            rows, src = fetch_movies_feed(query)
-            self.movie_rows = rows
-            def update():
-                t = self.query_one("#movie-table", DataTable)
-                t.clear()
-                for r in rows:
-                    t.add_row(*(Text(str(cell)) for cell in r[:4]))
-            self.call_from_thread(update)
-            msg = f"MOVIES: {len(rows)} TITLES ({src})"
-        except Exception as e:
-            msg = f"MOVIES ERROR: {e}"
+            rows, source = await _background(fetch, query)
+            setattr(self, kind + "_rows", rows)
+            table = self.query_one(f"#{kind}-table", DataTable)
+            table.clear()
+            table.add_rows(tuple(Text(str(cell)) for cell in row[:4]) for row in rows)
+            message = f"{len(rows)} titles · {source}"
+        except Exception as exc:
+            message = f"Catalog error · {exc}"
         finally:
-            self.call_from_thread(self._end_work, msg)
+            self._end_work(message)
 
     @work(thread=True, group="mirrors", exclusive=True)
     def check_mirrors(self):
@@ -1111,7 +1105,7 @@ class SawStreamApp(App):
             self.query_one("#tabs", TabbedContent).active = "tab-np"
         self.play_queue_index(index)
 
-    def play_queue_index(self, idx: int) -> None:
+    def play_queue_index(self, idx: int, *, retry=False) -> None:
         if not 0 <= idx < len(self.queue):
             return
         self._play_token += 1
@@ -1121,9 +1115,11 @@ class SawStreamApp(App):
         self.is_loading_track = True
         self._active_track = None
         self._pending_first_frame = False
+        self._last_min_lyric = None
         self._player_view = None
         self.is_playing_audio = False
         track = self.queue[idx].copy()
+        self._pending_stream_retry = not retry and bool(track.get("webpage_url"))
         self.set_status(f"Loading {track['title']}…")
         self.query_one("#np-title", Static).update(track["title"])
         self.query_one("#min-title", Static).update(track["title"])
