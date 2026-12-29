@@ -3,8 +3,11 @@
 import asyncio
 import os
 import sys
-import termios
-import tty
+if os.name == "nt":
+    import msvcrt
+else:
+    import termios
+    import tty
 
 from sawstream.background import background
 from sawstream.desktop import DesktopPlayer, cover_uri, prepare_cover
@@ -47,12 +50,22 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
     })
     loop = asyncio.get_running_loop()
     fd = sys.stdin.fileno() if sys.stdin.isatty() else None
-    terminal = termios.tcgetattr(fd) if fd is not None else None
+    terminal = termios.tcgetattr(fd) if fd is not None and os.name != "nt" else None
+    keyboard = None
     status = 0
     display = LiteDisplay()
 
-    def read_key():
-        chunk = os.read(fd, 8)
+    async def poll_console():
+        arrows = {"K": b"[", "M": b"]", "H": b"+", "P": b"-"}
+        while True:
+            if msvcrt.kbhit():
+                key = msvcrt.getwch()
+                read_key(arrows.get(msvcrt.getwch(), b"?") if key in ("\0", "\xe0") else key.encode())
+            await asyncio.sleep(.03)
+
+    def read_key(chunk=None):
+        if chunk is None:
+            chunk = os.read(fd, 8)
         if not chunk:
             loop.remove_reader(fd)
             return
@@ -81,7 +94,7 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
             display.render(auto_save=auto_save)
             try:
                 command = await asyncio.wait_for(action.get(), .25)
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 continue
             if command in ("stop", "next", "previous"):
                 task.cancel()
@@ -91,7 +104,9 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
         return task.result(), ""
 
     try:
-        if fd is not None:
+        if fd is not None and os.name == "nt":
+            keyboard = asyncio.create_task(poll_console())
+        elif fd is not None:
             tty.setcbreak(fd)
             loop.add_reader(fd, read_key)
         display.open()
@@ -203,7 +218,7 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
                         break
                     try:
                         command = await asyncio.wait_for(action.get(), .25)
-                    except TimeoutError:
+                    except asyncio.TimeoutError:
                         continue
                     if command == "stop":
                         return 0
@@ -251,7 +266,9 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
         return 0 if played else status or 1
     finally:
         display.close()
-        if fd is not None:
+        if keyboard:
+            keyboard.cancel()
+        elif fd is not None:
             loop.remove_reader(fd)
             termios.tcsetattr(fd, termios.TCSADRAIN, terminal)
         desktop.close()

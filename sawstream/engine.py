@@ -1,3 +1,5 @@
+import os
+import uuid
 import atexit
 import json
 import socket
@@ -52,33 +54,39 @@ class HeadlessMPV:
         self._close()
         self._directory = tempfile.TemporaryDirectory(prefix="sawstream-")
         path = str(Path(self._directory.name) / "mpv.sock")
+        if os.name == "nt":
+            path = r"\\.\pipe\sawstream-" + uuid.uuid4().hex
         try:
             self._proc = subprocess.Popen(
                 [
                     "mpv", "--no-config", "--no-video", "--no-terminal", "--idle=yes",
                     "--audio-display=no", "--cache=yes", "--cache-secs=15", "--network-timeout=12",
                     "--demuxer-max-bytes=8MiB", "--demuxer-max-back-bytes=0",
-                    "--ytdl=no", f"--volume={self.initial_volume}",
+                    "--ytdl=no", "--volume-max=150", f"--volume={self.initial_volume}",
                     f"--input-ipc-server={path}",
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            deadline = time.monotonic() + 2
-            try:
-                while True:
-                    try:
-                        sock.connect(path)
-                        break
-                    except (FileNotFoundError, ConnectionRefusedError):
-                        if self._proc.poll() is not None or time.monotonic() >= deadline:
-                            raise RuntimeError("mpv did not open its control socket.") from None
-                        time.sleep(0.01)
-            except BaseException:
-                sock.close()
-                raise
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    if os.name == "nt":
+                        from sawstream.winpipe import NamedPipe
+                        sock = NamedPipe(path)
+                    else:
+                        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        try:
+                            sock.connect(path)
+                        except OSError:
+                            sock.close()
+                            raise
+                    break
+                except OSError as exc:
+                    if self._proc.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError(f"mpv IPC startup failed: {exc}") from exc
+                    time.sleep(0.025)
             self._socket = sock
             threading.Thread(target=self._read, args=(sock,), daemon=True).start()
             for index, prop in enumerate(PROPERTIES, 1):

@@ -13,7 +13,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10+-ff2e43?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![Textual TUI](https://img.shields.io/badge/UI-Textual_TUI-16161a?style=flat-square)](https://textual.textualize.io)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3fb950?style=flat-square)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-GPL--3.0--or--later-3fb950?style=flat-square)](LICENSE)
 
 </div>
 
@@ -25,10 +25,10 @@ Most CLI media wrappers hijack your terminal, dump raw `mpv` / PipeWire log spam
 
 **SawStream** runs everything inside one crimson-and-obsidian Textual TUI:
 
-- **Headless `mpv`** — The deck uses one persistent Unix socket for playback events and controls. Cover art loads independently, and the deck prepares the next stream during playback.
+- **Headless `mpv`** — The deck uses one persistent IPC connection for playback events and controls. Cover art loads independently, and the deck prepares the next stream during playback.
 - **Offline-First + Atomic Auto-Save** — Streams directly via `mpv` `stream-record` into a staging cache and atomically moves finished tracks into `~/Music` (so skipping a song early never leaves corrupt half-files behind). Replaying any saved track skips the network completely.
 - **24-Bit Truecolor Cover Art** — Renders cropped, sharpened Unicode half-block (`▀`) thumbnails in memory and caches them locally so even offline tracks show artwork.
-- **No-Login Spotify & Playlist Pipeline** — Paste any YouTube video, full playlist, or Spotify track/album/playlist URL straight into the bar to extract and queue every track in-process.
+- **No-Login Spotify & Playlist Pipeline** — Paste a YouTube video, playlist (first 100 entries), or Spotify track/album/playlist URL straight into the bar to extract and queue every track in-process.
 - **Music discovery** — The home feed opens with English picks. Search uses YouTube Music with YouTube as a fallback. Anime and movie tabs retain their own search providers.
 - **Offline Vault, Favorites & Queue Deck** — Manage local files across `~/Music`, `~/Downloads`, `~/Videos/Anime`, and `~/Videos/Movies`, toggle Repeat (`OFF / ALL / ONE`), Shuffle, and Favorites.
 
@@ -53,14 +53,15 @@ SawStream/
 
 ## Quick Install
 
-Requires `python3`, `mpv`, and `ffmpeg`. YouTube streaming also uses a supported JavaScript runtime such as `deno`. The Anime and Movies tabs can optionally use `ani-cli` and `lobster`.
+Run the same installer on Windows, macOS and Linux with Python 3.10+ and `venv`. Use `python3` in place of `python` if needed.
 
-```bash
-git clone https://github.com/5ivesaw/SawStream.git
-cd SawStream
-./install.sh
-sawstream
+```sh
+python -c "import urllib.request as u; exec(u.urlopen('https://raw.githubusercontent.com/5ivesaw/SawStream/main/install.py').read())"
 ```
+
+This executes [install.py](install.py) from main. It installs into a per-user virtual environment, checks for mpv, FFmpeg and Deno, and invokes WinGet, Homebrew, apt, pacman or dnf where available. Linux can use npm for Deno. System packages may require administrator approval. Reopen your terminal and run `sawstream --doctor` to check PATH. The installer preserves existing launchers. From a checkout use `python install.py --local` for editable development.
+
+The deck and Lite player use mpv named pipes on Windows and Unix sockets elsewhere. Linux desktop controls require MPRIS and live visualization uses PulseAudio or PipeWire. Anime and movie streaming need optional `ani-cli` and `lobster` executables on PATH. Catalog searches work without them.
 
 ## Music and gaming
 
@@ -92,6 +93,9 @@ MP3 downloads go to `~/Music`. MP4 downloads go to `~/Downloads`.
 | Key | Action |
 | :--- | :--- |
 | `1` – `8` | Switch tabs (Deck, YouTube, Music, Anime, Movies, Offline, Scraper, Mirrors) |
+| `?` / `F1` | Show shortcuts / jump to current track |
+| `Shift+Up/Down` | Reorder the focused queue |
+| `Ctrl+S` / `Ctrl+O` | Save queue / restore and play from the saved track |
 | `a` | Start My Radio |
 | `v` | Toggle compact mode |
 | `Space` | Play / Pause |
@@ -109,4 +113,4 @@ MP3 downloads go to `~/Music`. MP4 downloads go to `~/Downloads`.
 
 ## License
 
-MIT © [5saw (5ivesaw)](https://github.com/5ivesaw)
+GPL-3.0-or-later © [5saw (5ivesaw)](https://github.com/5ivesaw)

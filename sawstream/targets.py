@@ -11,6 +11,10 @@ from sawstream.storage import AUDIO_EXTS, extract_vid_id, is_url, normalize_url
 
 def clean_dropped_text(raw: str) -> str:
     first = next((line.strip() for line in raw.splitlines() if line.strip()), "")
+    if re.match(r'^[\'"]?(?:[A-Za-z]:[\\/]|\\\\)', first):
+        return first.strip('"\'')
+    if re.match(r"^file:///[A-Za-z]:/", first):
+        return unquote(first[8:])
     try:
         parts = shlex.split(first)
         if len(parts) == 1:
@@ -49,6 +53,8 @@ def resolve_target(raw: str) -> list[dict]:
     local = resolve_local_drop(target)
     if local:
         return local
+    if target.startswith(("/", "./", "../", "~/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", target):
+        raise ValueError("No playable audio at that path")
     if is_url(target):
         url = normalize_url(target)
         video_id = extract_vid_id(url)

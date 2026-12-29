@@ -9,7 +9,7 @@ from sawstream.storage import fmt_dur
 
 class LiteDisplay:
     def __init__(self):
-        self.panel = sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM") not in (None, "dumb")
+        self.panel = sys.stdin.isatty() and sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
         self.color = self.panel and "NO_COLOR" not in os.environ
         self.last = ""
         self.notice = ""

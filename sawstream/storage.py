@@ -1,4 +1,3 @@
-import fcntl
 import json
 import os
 import re
@@ -96,6 +95,9 @@ def save_radio_playlists(items: list[dict]) -> None:
 def sanitize_filename(name: str) -> str:
     cleaned = re.sub(r'[\\/*?:"<>|\r\n\t]+', " ", name or "").strip()
     cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = cleaned.strip(" .")
+    if re.match(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", cleaned, re.I):
+        cleaned = "_" + cleaned
     return cleaned[:92].encode()[:180].decode(errors="ignore") or "media"
 
 
@@ -207,7 +209,9 @@ def commit_partial_recording(partial_path: str, final_path: str, completed: bool
         return False
     try:
         if completed and os.path.getsize(partial_path) > 0:
-            os.replace(partial_path, final_path)
+            # Publish without clobbering a concurrent save or an existing file.
+            os.link(partial_path, final_path)
+            Path(partial_path).unlink(missing_ok=True)
             return True
     except OSError:
         pass
@@ -264,7 +268,13 @@ def _track_list(path: Path) -> list[dict]:
 def _track_update(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
         yield _track_list(path)
 
 
@@ -302,3 +312,22 @@ def record_history(track: dict) -> None:
     with _track_update(HISTORY_FILE) as history:
         remaining = [previous for previous in history if _track_key(previous) != key]
         save_json(HISTORY_FILE, [entry, *remaining[:99]])
+
+
+def save_queue(tracks, index):
+    # Never store resolved stream URLs, headers, artwork or lyrics.
+    keys = ("id", "title", "author", "duration", "thumbnail", "webpage_url", "local_path")
+    rows = [{k: row[k] for k in keys if k in row} for row in tracks]
+    save_json(CONFIG_DIR / "queue.json", {"tracks": rows, "index": index})
+
+
+def load_queue():
+    saved = load_json(CONFIG_DIR / "queue.json", {})
+    rows = saved.get("tracks") if isinstance(saved, dict) else None
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("title"), str)
+        and isinstance(row.get("author"), str) for row in rows
+    ):
+        return [], 0
+    index = saved.get("index")
+    return rows, index if isinstance(index, int) and 0 <= index < len(rows) else 0

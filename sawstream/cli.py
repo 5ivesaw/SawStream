@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -10,18 +11,22 @@ from sawstream import __version__
 
 
 def ytdlp_hook() -> str:
-    bundled = Path(sys.executable).parent / "yt-dlp"
+    bundled = Path(sys.executable).parent / ("yt-dlp.exe" if sys.platform == "win32" else "yt-dlp")
     path = bundled if bundled.is_file() else (shutil.which("yt-dlp") or "yt-dlp")
     return f"--script-opts=ytdl_hook-ytdl_path={path}"
 
 
 def main() -> None:
+    runtime = Path(sys.prefix).parent / "runtime/node_modules/.bin"
+    if runtime.is_dir():
+        os.environ["PATH"] = str(runtime) + os.pathsep + os.environ.get("PATH", "")
     command = Path(sys.argv[0]).name
     parser = argparse.ArgumentParser(
         prog="yt" if command == "__main__.py" else command,
         description="SawStream terminal media player",
     )
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--doctor", action="store_true", help="Check playback and optional tools")
     modes.add_argument("-m", "--minimal", action="store_true", help="Open the compact player")
     modes.add_argument("-l", "--lite", action="store_true", help="Use the audio-only terminal player. Defaults to My Radio.")
     modes.add_argument("--download", choices=["mp3", "mp4"], help="Download a URL and exit")
@@ -34,6 +39,15 @@ def main() -> None:
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("target", nargs="*", help="Song, URL, local audio file, or radio")
     args = parser.parse_args()
+    if args.doctor:
+        print(f"SawStream {__version__}  /  Python {sys.version.split()[0]}  /  {sys.platform}")
+        for tool, feature in (("mpv", "playback"), ("ffmpeg", "conversion"), ("ffprobe", "media inspection"),
+                              ("deno", "YouTube"), ("ani-cli", "anime"), ("lobster", "movies"),
+                              ("parec", "PulseAudio"), ("pw-cat", "PipeWire")):
+            print(f"{tool:10} {feature:18} {shutil.which(tool) or 'missing'}")
+        if not shutil.which("mpv"):
+            parser.exit(1, "Install mpv and reopen the terminal for playback.\n")
+        return
     if args.add_playlist or args.playlists or args.remove_playlist or args.refresh_playlists:
         from sawstream.music import add_radio_playlist, refresh_radio_playlists, remove_radio_playlist
         from sawstream.storage import load_radio_playlists

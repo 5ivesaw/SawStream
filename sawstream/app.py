@@ -1,3 +1,7 @@
+import shutil
+from send2trash import send2trash
+from sawstream.dialogs import Dialog, HELP
+from sawstream.storage import save_queue, load_queue
 import asyncio
 import os
 import random
@@ -80,13 +84,25 @@ from sawstream.visualizer import (
 class SawStreamApp(App):
     CSS = """
     Screen { background: #000000; color: #e6edf3; }
-    #status-bar { background: #141418; color: #8b949e; padding: 0 2; height: 1; border-bottom: solid #ff2e43; }
+    #status-bar { background: #141418; color: #8b949e; padding: 0 2; height: 1;  }
     TabbedContent { height: 1fr; }
     ContentSwitcher { background: #000000; }
     Tab { color: #8b949e; background: #0d0d10; }
     Tab.-active { color: #000000; background: #ff2e43; text-style: bold; }
     Underline > .underline--bar { color: #ff2e43; }
 
+    Screen.narrow #np-thumb, Screen.narrow #min-thumb,
+    Screen.narrow #ctl-minimal, Screen.narrow #ctl-fav,
+    Screen.narrow #q-shuffle, Screen.narrow #ctl-radio { display: none; }
+    Screen.narrow #np-meta-box { margin-left: 0; padding: 0 1; }
+    Screen.narrow #min-bar { padding: 1 0; }
+    Screen.narrow #min-controls Button, Screen.narrow #np-controls Button,
+    Screen.narrow #queue-header Button { padding: 0; min-width: 4; }
+    Screen.short #np-top { height: 10; margin-top: 0; }
+    Screen.short #np-thumb { display: none; }
+    Screen.short #np-meta-box { height: 10; padding: 0 1; margin-left: 0; }
+    Screen.short #np-title { height: 1; }
+    Screen.short #np-controls, Screen.short #np-progress, Screen.short #queue-header { margin-top: 0; }
     /* Full Mode Deck */
     #np-top { height: 13; margin: 1 1 0 1; }
     #np-thumb { width: 28; height: 13; border: solid #ff2e43; background: #050507; padding: 0 1; }
@@ -220,6 +236,12 @@ class SawStreamApp(App):
     """
 
     BINDINGS = [
+        ("question_mark", "shortcuts", "Help"),
+        ("f1", "current_track", "Playing"),
+        ("shift+up", "move_track(-1)", "Move up"),
+        ("shift+down", "move_track(1)", "Move down"),
+        ("ctrl+s", "save_queue", "Save queue"),
+        ("ctrl+o", "restore_queue", "Restore queue"),
         ("q", "quit", "Quit"),
         ("v", "toggle_minimal", "Minimal Mode"),
         ("b", "cycle_vis_style", "Next Vis"),
@@ -257,6 +279,7 @@ class SawStreamApp(App):
     def __init__(self, start_minimal: bool = False, initial_target: str = "", start_radio: bool = False, save: bool | None = None):
         super().__init__()
         self.settings = load_settings()
+        self._saved_preference = self.settings["auto_save_music"]
         if save is not None:
             self.settings["auto_save_music"] = save
         self.mpv = HeadlessMPV(initial_volume=self.settings.get("volume", 100))
@@ -348,7 +371,7 @@ class SawStreamApp(App):
 
     def compose(self) -> ComposeResult:
         # --- FULL MODE CHROME ---
-        yield Static(f"SAWSTREAM v{__version__} BY 5SAW  |  KEYS 1-8 TABS  |  [v] COMPACT  |  [a] MY RADIO", id="status-bar", markup=False)
+        yield Static(f"SAWSTREAM v{__version__}   / Search    ? Help    F1 Playing    v Compact    a Radio", id="status-bar", markup=False)
         yield LoadingIndicator(id="loader")
 
         with TabbedContent(id="tabs"):
@@ -432,7 +455,7 @@ class SawStreamApp(App):
                 yield DataTable(id="offline-table", cursor_type="row")
                 with Horizontal(classes="actions"):
                     yield Button("PLAY SELECTED", id="offline-play", classes="primary")
-                    yield Button("DELETE FILE", id="offline-delete")
+                    yield Button("TRASH…", id="offline-delete")
 
             with TabPane("7: SCRAPER", id="tab-scraper"):
                 with Horizontal(classes="toolbar"):
@@ -484,6 +507,49 @@ class SawStreamApp(App):
                         yield Button("VIS", id="m-vis")
                         yield Button(self._lbl("auto_save_music", "SAVE"), id="m-save")
                         yield Button("FULL", id="m-full")
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.screen.set_class(event.size.width < 90, "narrow")
+        self.screen.set_class(event.size.height < 30, "short")
+
+    def action_shortcuts(self):
+        self.push_screen(Dialog("SawStream   /   Keyboard shortcuts", HELP))
+
+    def action_current_track(self):
+        self._apply_minimal_mode(False)
+        self.query_one("#tabs", TabbedContent).active = "tab-np"
+        table = self.query_one("#queue-table", DataTable)
+        table.focus()
+        table.move_cursor(row=max(self.queue_idx, 0))
+
+    def action_move_track(self, delta):
+        table = self.query_one("#queue-table", DataTable)
+        src = table.cursor_row
+        dst = src + delta
+        if self.focused is not table or not 0 <= dst < len(self.queue):
+            return
+        self.queue[src], self.queue[dst] = self.queue[dst], self.queue[src]
+        if self.queue_idx in (src, dst):
+            self.queue_idx = dst if self.queue_idx == src else src
+        self.refresh_queue_table()
+        table.move_cursor(row=dst)
+
+    def action_save_queue(self):
+        if not self.queue:
+            self.set_status("Queue empty · Your saved queue is unchanged")
+            return
+        try:
+            save_queue(self.queue, self.queue_idx)
+            self.set_status(f"Saved {len(self.queue)} tracks · Ctrl+O to restore")
+        except OSError as exc:
+            self.set_status(f"Could not save queue: {exc}")
+
+    def action_restore_queue(self):
+        tracks, index = load_queue()
+        if tracks:
+            self.replace_queue(tracks, index=index)
+        else:
+            self.set_status("No saved queue · Ctrl+S to save one")
 
     def on_mount(self) -> None:
         self.run_worker(self.desktop.connect())
@@ -570,7 +636,7 @@ class SawStreamApp(App):
         self.vis_style = new_style
         self.settings["vis_style"] = self.vis_style
         self._vis_idle_drawn = False
-        save_settings(self.settings)
+        save_settings({**self.settings, "auto_save_music": self._saved_preference})
         self.query_one("#m-vis", Button).label = self._vis_lbl()
         if not self.minimal_mode:
             self.set_status(f"VISUALIZER: {self.vis_style} (Press 'v' for Minimal Mode)")
@@ -601,7 +667,7 @@ class SawStreamApp(App):
         self.vis_theme = VIS_THEMES[idx]
         self.settings["vis_theme"] = self.vis_theme
         self._vis_idle_drawn = False
-        save_settings(self.settings)
+        save_settings({**self.settings, "auto_save_music": self._saved_preference})
 
     def action_open_quick_play(self) -> None:
         if isinstance(self.focused, Input):
@@ -657,12 +723,14 @@ class SawStreamApp(App):
 
     def refresh_queue_table(self) -> None:
         t = self.query_one("#queue-table", DataTable)
+        self.query_one("#queue-label", Static).update(f"Queue  {self.queue_idx + 1}/{len(self.queue)}" if self.queue else "Queue")
         t.clear()
         t.add_rows(
             (f"> {i + 1}" if i == self.queue_idx else f"  {i + 1}", Text(item["title"][:56]),
              Text(item["author"][:24]), fmt_dur(item.get("duration", 0)))
             for i, item in enumerate(self.queue)
         )
+        t.move_cursor(row=max(0, self.queue_idx))
 
     def refresh_offline_table(self, needle: str = "") -> None:
         all_items = self._offline_items
@@ -1034,14 +1102,14 @@ class SawStreamApp(App):
         finally:
             self._end_work(message)
 
-    def replace_queue(self, tracks: list[dict], *, from_target: bool = False) -> None:
+    def replace_queue(self, tracks: list[dict], *, from_target: bool = False, index: int = 0) -> None:
         if not from_target:
             self._request_target()
         self._cancel_radio()
         self.queue = tracks
         if not self.minimal_mode:
             self.query_one("#tabs", TabbedContent).active = "tab-np"
-        self.play_queue_index(0)
+        self.play_queue_index(index)
 
     def play_queue_index(self, idx: int) -> None:
         if not 0 <= idx < len(self.queue):
@@ -1189,7 +1257,7 @@ class SawStreamApp(App):
         delta = int(vol) - self.mpv.initial_volume
         new_vol = self.mpv.adjust_volume(delta)
         self.settings["volume"] = new_vol
-        save_settings(self.settings)
+        save_settings({**self.settings, "auto_save_music": self._saved_preference})
 
     def _nudge_lyrics(self, delta_ms: int) -> int:
         track = self._active_track
@@ -1315,14 +1383,18 @@ class SawStreamApp(App):
             self.set_status(f"[OFFLINE ANIME] {Path(local).name}")
             return
         ANIME_DIR.mkdir(parents=True, exist_ok=True)
-        cmd = [os.path.expanduser("~/.local/bin/ani-cli")]
+        helper = shutil.which("ani-cli")
+        if not helper:
+            self.set_status("Install ani-cli and add it to PATH to stream this title")
+            return
+        cmd = [helper]
         if dub:
             cmd.append("--dub")
         if self.settings.get("auto_save_anime"):
             cmd.append("-d")
         cmd.append(title)
         with self.suspend():
-            os.system("clear")
+            os.system("cls" if os.name == "nt" else "clear")
             subprocess.run(cmd, cwd=str(ANIME_DIR))
         self.scan_library()
 
@@ -1333,12 +1405,16 @@ class SawStreamApp(App):
             self.set_status(f"[OFFLINE MOVIE] {Path(local).name}")
             return
         MOVIE_DIR.mkdir(parents=True, exist_ok=True)
-        cmd = [os.path.expanduser("~/.local/bin/lobster")]
+        helper = shutil.which("lobster")
+        if not helper:
+            self.set_status("Install lobster and add it to PATH to stream this title")
+            return
+        cmd = [helper]
         if self.settings.get("auto_save_movies"):
             cmd.append("-d")
         cmd.append(title)
         with self.suspend():
-            os.system("clear")
+            os.system("cls" if os.name == "nt" else "clear")
             subprocess.run(cmd, cwd=str(MOVIE_DIR))
         self.scan_library()
 
@@ -1374,12 +1450,16 @@ class SawStreamApp(App):
             return
         if self.queue_idx + 1 < len(self.queue):
             self.play_queue_index(self.queue_idx + 1)
+        elif self.queue and self.settings["repeat_mode"] == "ALL" and not self._radio_active:
+            self.play_queue_index(0)
         elif self._radio_active and self._radio_loading:
             self.set_status("Finding more radio tracks…")
 
     def action_prev_track(self, *, from_desktop: bool = False) -> None:
         if (from_desktop or not isinstance(self.focused, Input)) and self.queue_idx > 0:
             self.play_queue_index(self.queue_idx - 1)
+        elif (from_desktop or not isinstance(self.focused, Input)) and self.queue and self.settings["repeat_mode"] == "ALL" and not self._radio_active:
+            self.play_queue_index(len(self.queue) - 1)
 
     def action_seek_back(self) -> None:
         if not isinstance(self.focused, Input):
@@ -1400,12 +1480,12 @@ class SawStreamApp(App):
     def action_vol_down(self) -> None:
         if not isinstance(self.focused, Input):
             self.settings["volume"] = self.mpv.adjust_volume(-5)
-            save_settings(self.settings)
+            save_settings({**self.settings, "auto_save_music": self._saved_preference})
 
     def action_vol_up(self) -> None:
         if not isinstance(self.focused, Input):
             self.settings["volume"] = self.mpv.adjust_volume(5)
-            save_settings(self.settings)
+            save_settings({**self.settings, "auto_save_music": self._saved_preference})
 
     def action_cycle_repeat(self) -> None:
         if isinstance(self.focused, Input):
@@ -1413,7 +1493,7 @@ class SawStreamApp(App):
         modes = ["OFF", "ALL", "ONE"]
         nxt = modes[(modes.index(self.settings.get("repeat_mode", "OFF")) + 1) % len(modes)]
         self.settings["repeat_mode"] = nxt
-        save_settings(self.settings)
+        save_settings({**self.settings, "auto_save_music": self._saved_preference})
         lbl = self._rep_lbl()
         self.query_one("#ctl-repeat", Button).label = lbl
         self.set_status(f"REPEAT: {nxt}")
@@ -1440,7 +1520,9 @@ class SawStreamApp(App):
         if isinstance(self.focused, Input):
             return
         self.settings[key] = not self.settings.get(key, False)
-        save_settings(self.settings)
+        if key == "auto_save_music":
+            self._saved_preference = self.settings[key]
+        save_settings({**self.settings, "auto_save_music": self._saved_preference})
         btn_map = {
             "auto_save_music": ("#ctl-save-music", "SAVE", "~/Music"),
             "auto_save_video": ("#ctl-save-video", "SAVE VID", "~/Downloads"),
@@ -1676,12 +1758,18 @@ class SawStreamApp(App):
             t = self.query_one("#offline-table", DataTable)
             if self.offline_rows and t.cursor_row < len(self.offline_rows):
                 item = self.offline_rows[t.cursor_row]
-                try:
-                    os.remove(item["local_path"])
-                    self.scan_library()
-                    self.set_status(f"DELETED: {item['title'][:50]}")
-                except OSError as e:
-                    self.set_status(f"DELETE ERROR: {e}")
+                path = item["local_path"]
+
+                def trash(confirmed):
+                    if confirmed:
+                        try:
+                            send2trash(path)
+                            self.scan_library()
+                            self.set_status(f"Moved to Trash: {Path(path).name}")
+                        except OSError as exc:
+                            self.set_status(f"Could not move to Trash: {exc}")
+
+                self.push_screen(Dialog("Move this file to Trash?", path, "Move to Trash"), trash)
         elif bid in ("scrape-pl", "scrape-full"):
             v = self.query_one("#scrape-input", Input).value.strip()
             if v:
