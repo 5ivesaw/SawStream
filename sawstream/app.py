@@ -15,7 +15,6 @@ from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.coordinate import Coordinate
-from textual.worker import get_current_worker
 from rich.text import Text
 from textual.widgets import (
     Button,
@@ -80,6 +79,12 @@ from sawstream.visualizer import (
     AudioVisualizerEngine,
     render_visualizer,
 )
+
+
+def _cell(value) -> Text:
+    """Keep literal metadata on one line as columns resize."""
+    return Text(" ".join(str(value).splitlines()), no_wrap=True, overflow="ellipsis")
+
 
 class SawStreamApp(App):
     CSS_PATH = Path(__file__).with_name("player.tcss")
@@ -784,17 +789,20 @@ class SawStreamApp(App):
         self.offline_rows = [it for it in all_items if not q or q in it["title"].lower() or q in it["kind"].lower()]
         t = self.query_one("#offline-table", DataTable)
         t.clear()
+        shown = len(self.offline_rows)
+        t.border_subtitle = f"{shown} of {len(all_items)} files" if q else f"{shown} files"
         for it in self.offline_rows:
-            t.add_row(it["kind"], Text(it["title"][:64]), it["size"])
+            t.add_row(it["kind"], _cell(it["title"]), it["size"])
 
-    @work(thread=True, group="offline_scan", exclusive=True)
-    def scan_library(self):
-        items = scan_offline_library()
-        if not get_current_worker().is_cancelled:
-            self.call_from_thread(self._show_library, items)
-
-    def _show_library(self, items: list[dict]) -> None:
-        self._offline_items = items
+    @work(group="offline_scan", exclusive=True)
+    async def scan_library(self):
+        table = self.query_one("#offline-table", DataTable)
+        table.border_subtitle = "Scanning library…"
+        try:
+            self._offline_items = await _background(scan_offline_library)
+        except OSError as error:
+            table.border_subtitle = _cell(f"Scan failed · {error}")
+            return
         self.refresh_offline_table(self.query_one("#offline-filter", Input).value)
 
     def refresh_scrape_table(self) -> None:
@@ -806,7 +814,7 @@ class SawStreamApp(App):
         f = self.scrape_filter
         self.scrape_rows = [x for x in self.scrape_data.get("items", []) if f == "ALL" or x.get("section") == f]
         for x in self.scrape_rows:
-            t.add_row(x["section"], Text((x["playlist"] or "-")[:22]), Text(x["title"][:48]), fmt_dur(x["duration"]))
+            t.add_row(x["section"], _cell(x["playlist"] or "—"), _cell(x["title"]), fmt_dur(x["duration"]))
 
     def _desktop_stop(self) -> None:
         self._play_token += 1
@@ -1083,9 +1091,8 @@ class SawStreamApp(App):
         await self._load_feed(query, music=True)
 
     async def _load_feed(self, query: str, *, music: bool) -> None:
-        feed = "Music" if music else "YouTube"
-        self._begin_work(f"{feed} · {query or 'English picks'}")
-        message = ""
+        table = self.query_one("#music-table" if music else "#yt-table", DataTable)
+        table.border_subtitle = "Searching…" if query else "Loading picks…"
         try:
             if is_url(query) and not music:
                 tracks = await _background(extract_media_in_process, query)
@@ -1093,21 +1100,17 @@ class SawStreamApp(App):
                 source = "Direct URL"
             else:
                 rows, source = await _background(fetch_yt_feed, query, music_only=music)
-            self._show_feed(music, rows)
-            message = f"{feed} · {len(rows)} results · {source}" if rows else f"{feed} · No results · {source}"
+            if music:
+                self.music_rows = rows
+            else:
+                self.yt_rows = rows
+            table.clear()
+            table.add_rows((_cell(title), _cell(artist), "—" if duration == "0:00" else duration)
+                           for title, artist, duration, _ in rows)
+            count = "1 result" if len(rows) == 1 else f"{len(rows) or 'No'} results"
+            table.border_subtitle = _cell(f"{count} · {source}")
         except Exception as error:
-            message = f"{feed} · {error}"
-        finally:
-            self._end_work(message)
-
-    def _show_feed(self, music: bool, rows: list) -> None:
-        if music:
-            self.music_rows = rows
-        else:
-            self.yt_rows = rows
-        table = self.query_one("#music-table" if music else "#yt-table", DataTable)
-        table.clear()
-        table.add_rows((Text(title), Text(artist), "—" if duration == "0:00" else duration) for title, artist, duration, _ in rows)
+            table.border_subtitle = _cell(f"Search failed · {error}")
 
     @work(group="anime", exclusive=True)
     async def load_anime(self, query: str):
@@ -1118,38 +1121,31 @@ class SawStreamApp(App):
         await self._catalog_results("movie", query, fetch_movies_feed)
 
     async def _catalog_results(self, kind, query, fetch):
-        self._begin_work(f"Searching {kind} catalog · {query or 'Trending'}")
-        message = ""
+        table = self.query_one(f"#{kind}-table", DataTable)
+        table.border_subtitle = "Searching…" if query else "Loading trending titles…"
         try:
             rows, source = await _background(fetch, query)
             setattr(self, kind + "_rows", rows)
-            table = self.query_one(f"#{kind}-table", DataTable)
             table.clear()
-            table.add_rows(tuple(Text(str(cell)) for cell in row[:4]) for row in rows)
-            message = f"{len(rows)} titles · {source}"
+            table.add_rows(tuple(_cell(cell) for cell in row[:4]) for row in rows)
+            table.border_subtitle = _cell(f"{len(rows)} titles · {source}")
         except Exception as exc:
-            message = f"Catalog error · {exc}"
-        finally:
-            self._end_work(message)
+            table.border_subtitle = _cell(f"Catalog error · {exc}")
 
-    @work(thread=True, group="mirrors", exclusive=True)
-    def check_mirrors(self):
-        self.call_from_thread(self._begin_work, "PINGING ALL MIRRORS...")
-        msg = "MIRROR CHECK DONE"
+    @work(group="mirrors", exclusive=True)
+    async def check_mirrors(self):
+        table = self.query_one("#mirror-table", DataTable)
+        table.border_subtitle = "Checking services…"
         try:
-            results = ping_all_mirrors()
-            def update():
-                t = self.query_one("#mirror-table", DataTable)
-                t.clear()
-                for r in results:
-                    t.add_row(*r)
-            self.call_from_thread(update)
+            results = await _background(ping_all_mirrors)
+            table.clear()
+            for service, host, status, latency in results:
+                color = "#62dfbc" if status == "ONLINE" else "#ff9685"
+                table.add_row(service, _cell(host), Text(status, style=color), latency)
             online = sum(1 for r in results if r[2] == "ONLINE")
-            msg = f"MIRRORS: {online}/{len(results)} ONLINE"
+            table.border_subtitle = f"{online} of {len(results)} online"
         except Exception as e:
-            msg = f"MIRROR CHECK ERROR: {e}"
-        finally:
-            self.call_from_thread(self._end_work, msg)
+            table.border_subtitle = _cell(f"Check failed · {e}")
 
     def _request_target(self) -> None:
         self.workers.cancel_group(self, "load_url")
@@ -1392,8 +1388,8 @@ class SawStreamApp(App):
                 def add_row():
                     self.query_one("#scrape-table", DataTable).add_row(
                         rec["section"],
-                        Text((rec["playlist"] or "-")[:22]),
-                        Text(rec["title"][:48]),
+                        _cell(rec["playlist"] or "—"),
+                        _cell(rec["title"]),
                         fmt_dur(rec["duration"]),
                     )
                 self.call_from_thread(add_row)
@@ -1894,7 +1890,6 @@ class SawStreamApp(App):
                 self.launch_movie(self.movie_rows[t.cursor_row][4])
         elif bid == "offline-rescan":
             self.scan_library()
-            self.set_status("Scanning offline library…")
         elif bid == "offline-play":
             t = self.query_one("#offline-table", DataTable)
             if self.offline_rows and t.cursor_row < len(self.offline_rows):

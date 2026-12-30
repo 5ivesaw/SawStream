@@ -31,6 +31,44 @@ class InterfaceTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(mock.stop)
         self.app = SawStreamApp(save=False)
 
+    async def click(self, pilot, selector, fraction=0.5):
+        # Pilot calculates coordinates before flushing pending layout changes.
+        # Wait for a stable, visible hit target and deliver exactly one click.
+        widget = self.app.query_one(selector)
+        previous = None
+        for _ in range(25):
+            await pilot.pause(0.04)
+            region = widget.region
+            if region.width and region.height and region == previous:
+                x = round((region.width - 1) * fraction)
+                hit, _ = self.app.get_widget_at(region.x + x, region.y)
+                if hit is widget:
+                    self.assertTrue(await pilot.click(widget, offset=(x, 0)))
+                    await pilot.pause(0.04)
+                    return
+            previous = region
+        self.fail(f"{selector} never became clickable at {previous}")
+
+    async def test_background_results_stay_in_their_own_panels(self):
+        app = self.app
+        async with app.run_test(size=(80, 24)):
+            app.set_status("Queue saved")
+            row = ("Title [live]\npart 2", "Artist", "0:00", "example")
+            with patch("sawstream.app.fetch_yt_feed", return_value=([row], "Test")):
+                await app._load_feed("example", music=True)
+            music = app.query_one("#music-table")
+            self.assertEqual(music.border_subtitle, "1 result · Test")
+            self.assertEqual(music.get_row_at(0)[0].plain, "Title [live] part 2")
+            with patch("sawstream.app.ping_all_mirrors", return_value=[
+                ("One", "one.test", "ONLINE", "12 ms"), ("Two", "two.test", "OFFLINE", "50 ms")
+            ]):
+                await app.check_mirrors().wait()
+            self.assertEqual(app.query_one("#mirror-table").border_subtitle, "1 of 2 online")
+            with patch("sawstream.app.scan_offline_library", return_value=[]):
+                await app.scan_library().wait()
+            self.assertEqual(app.query_one("#offline-table").border_subtitle, "0 files")
+            self.assertEqual(str(app.query_one("#status-bar").render()), "Queue saved")
+
     async def test_start_at_selection_and_resize_during_playback(self):
         app = self.app
         async with app.run_test(size=(124, 24)) as pilot:
@@ -57,9 +95,7 @@ class InterfaceTests(unittest.IsolatedAsyncioTestCase):
                         self.assertLessEqual(button.region.right, controls.region.right)
                 self.assertEqual(app.query_one("#queue-table").max_scroll_x, 0)
                 self.assertTrue(all(tab.region.right <= width for tab in app.query("Tab")))
-            clear = app.query_one("#q-clear")
-            self.assertTrue(await pilot.click(clear, offset=(clear.size.width // 2, 0)))
-            await pilot.pause()
+            await self.click(pilot, "#q-clear")
             self.assertFalse(app.queue)
             self.assertEqual(app.focused.id, "queue-table")
             self.assertEqual(app.query_one("#np-progress").total, 0)
@@ -75,18 +111,17 @@ class InterfaceTests(unittest.IsolatedAsyncioTestCase):
                 bar.update(total=180, progress=6)
                 await pilot.pause()
                 with patch.object(app.mpv, "seek_absolute") as seek:
-                    await pilot.click("#np-progress", offset=(bar.size.width - 1, 0))
+                    await self.click(pilot, "#np-progress", 1)
                     seek.assert_called_once_with(180)
                 with patch.object(app, "_desktop_volume") as volume:
-                    await pilot.click("#volume-meter", offset=(0, 0))
+                    await self.click(pilot, "#volume-meter", 0)
                     volume.assert_called_once_with(0)
                 await pilot.press("3", "slash")
                 self.assertEqual(app.focused.id, "music-input")
                 await pilot.press("escape")
                 self.assertEqual(app.focused.id, "music-table")
                 self.assertTrue(app.query_one("#dock").display)
-                await pilot.click("#dock-back")
-                await pilot.pause()
+                await self.click(pilot, "#dock-back")
                 self.assertEqual(app.query_one("#tabs").active, "tab-np")
                 self.assertEqual(app.focused.id, "queue-table")
                 self.assertFalse(app.query_one("#dock").display)
