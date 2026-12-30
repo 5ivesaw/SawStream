@@ -52,6 +52,9 @@ SawStream/
 
 ## Quick Install
 
+[Latest release](https://github.com/5ivesaw/SawStream/releases/latest) · [All versions](https://github.com/5ivesaw/SawStream/releases)
+
+
 Run the same installer on Windows, macOS and Linux with Python 3.10+ and `venv`. Use `python3` in place of `python` if needed.
 
 ```sh

@@ -1,0 +1,71 @@
+name: Publish SawStream
+on:
+  push:
+    branches: [main]
+    paths: [pyproject.toml, .github/workflows/release.yml]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: sawstream-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select unpublished version
+        id: version
+        run: |
+          tag=$(python3 - <<'PY'
+          import tomllib
+          from sawstream import __version__
+          with open("pyproject.toml", "rb") as project:
+              version = tomllib.load(project)["project"]["version"]
+          if version != __version__:
+              raise SystemExit("Package and application versions differ")
+          print(f"v{version}")
+          PY
+          )
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "Tag must match $tag" >&2
+            exit 1
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and verify distributions
+        if: steps.version.outputs.tag != ''
+        run: |
+          python3 -m venv "$RUNNER_TEMP/build-env"
+          source "$RUNNER_TEMP/build-env/bin/activate"
+          python -m pip install build
+          python -m build
+          python - <<'PY'
+          import pathlib, zipfile
+          with zipfile.ZipFile(next(pathlib.Path("dist").glob("*.whl"))) as wheel:
+              for name in ("app.py", "player.tcss", "land.py", "deck.py"):
+                  assert wheel.read("sawstream/" + name) == pathlib.Path("sawstream", name).read_bytes()
+          PY
+          cp install.py docs/deck.png docs/player.png dist/
+          (cd dist && sha256sum *.whl *.tar.gz *.png install.py > SHA256SUMS)
+      - name: Publish GitHub release
+        if: steps.version.outputs.tag != ''
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          [Installation and keyboard controls](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/README.md#quick-install) · [Home screen](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/docs/deck.png)
+
+          ![SawStream player](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/docs/player.png)
+          NOTES
+          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "SawStream $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" --generate-notes

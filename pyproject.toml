@@ -27,3 +27,7 @@ yt = "sawstream.cli:main"
 
 [tool.setuptools.package-data]
 sawstream = ["*.tcss"]
+
+[project.urls]
+Homepage = "https://github.com/5ivesaw/SawStream"
+Releases = "https://github.com/5ivesaw/SawStream/releases"
