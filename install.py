@@ -22,19 +22,7 @@ def dependencies():
     if not missing:
         return
     print("Missing tools:", ", ".join(missing), flush=True)
-    if WINDOWS and shutil.which("winget"):
-        packages = {"mpv": "shinchiro.mpv", "ffmpeg": "Gyan.FFmpeg", "deno": "DenoLand.Deno"}
-        for tool in missing:
-            run("winget", "install", "--exact", "--id", packages[tool], "--source", "winget")
-        import winreg
-        for hive, key in ((winreg.HKEY_CURRENT_USER, "Environment"),
-                          (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
-            with winreg.OpenKey(hive, key) as env:
-                try:
-                    os.environ["PATH"] += os.pathsep + os.path.expandvars(winreg.QueryValueEx(env, "Path")[0])
-                except FileNotFoundError:
-                    pass
-    elif sys.platform == "darwin" and shutil.which("brew"):
+    if sys.platform == "darwin" and shutil.which("brew"):
         run("brew", "install", *missing)
     elif sys.platform.startswith("linux"):
         sudo = ["sudo"] if os.geteuid() else []
@@ -66,7 +54,7 @@ def launchers(scripts):
                 print("Keeping existing launcher", target)
                 continue
         if WINDOWS:
-            target.write_text('@rem SawStream\n@"%~dp0..\\venv\\Scripts\\python.exe" -m sawstream %*\n', encoding="ascii")
+            target.write_text('@rem SawStream\n@"%~dp0..\\venv\\Scripts\\python.exe" -I -m sawstream %*\n', encoding="ascii")
         else:
             target.symlink_to(scripts / name)
     if WINDOWS:
@@ -76,8 +64,8 @@ def launchers(scripts):
                 path, kind = winreg.QueryValueEx(key, "Path")
             except FileNotFoundError:
                 path, kind = "", winreg.REG_EXPAND_SZ
-            if str(BIN).lower() not in path.lower().split(";"):
-                winreg.SetValueEx(key, "Path", 0, kind, (path + ";" + str(BIN)).strip(";"))
+            parts = [p for p in path.split(";") if p and p.lower() != str(BIN).lower()]
+            winreg.SetValueEx(key, "Path", 0, kind, ";".join([str(BIN), *parts]))
         print("Open a new terminal after signing back in for PATH changes.")
     elif str(BIN) not in os.environ.get("PATH", "").split(":"):
         print('Add to your shell profile: export PATH="$HOME/.local/bin:$PATH"')
@@ -86,16 +74,22 @@ def launchers(scripts):
 def main():
     if sys.version_info < (3, 10):
         sys.exit("Install Python 3.10 or newer first.")
-    dependencies()
+    if not WINDOWS:
+        dependencies()
     env = ROOT / "venv"
     scripts = env / ("Scripts" if WINDOWS else "bin")
     python = scripts / ("python.exe" if WINDOWS else "python")
-    if not python.exists():
+    if not python.exists() or (WINDOWS and subprocess.run(
+            [python, "-I", "-m", "pip", "--version"]).returncode):
         run(sys.executable, "-m", "venv", env)
     source = ["-e", Path(__file__).resolve().parent] if "--local" in sys.argv else [ARCHIVE]
-    run(python, "-m", "pip", "install", "--upgrade", "--force-reinstall", *source)
+    run(python, "-I", "-m", "pip", "install", "--no-cache-dir", "--upgrade", "--force-reinstall", *source)
+    if WINDOWS:
+        run(python, "-I", "-m", "sawstream.wintools")
     launchers(scripts)
-    run(python, "-m", "sawstream", "--doctor")
+    run(python, "-I", "-m", "sawstream", "--doctor")
+    if "--launch" in sys.argv:
+        run(python, "-I", "-m", "sawstream")
     print("Launch with sawstream or", python, "-m sawstream")
 
 

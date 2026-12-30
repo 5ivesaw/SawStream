@@ -52,7 +52,7 @@ jobs:
           python - <<'PY'
           import pathlib, zipfile
           with zipfile.ZipFile(next(pathlib.Path("dist").glob("*.whl"))) as wheel:
-              for name in ("app.py", "player.tcss", "land.py", "deck.py"):
+              for name in ("app.py", "player.tcss", "scene.py", "wintools.py", "deck.py"):
                   assert wheel.read("sawstream/" + name) == pathlib.Path("sawstream", name).read_bytes()
           PY
           cp install.py docs/deck.png docs/player.png dist/

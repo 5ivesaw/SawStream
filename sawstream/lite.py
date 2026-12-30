@@ -126,7 +126,10 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
             raise RuntimeError("No playable tracks found.")
         index = token = 0
         played = False
+        retry_index = None
         while index < len(tracks):
+            retry = index == retry_index
+            retry_index = None
             track = SavedMusic().find(tracks[index])
             source = track.get("local_path")
             headers = None
@@ -135,7 +138,7 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
 
                 display.message(f"Loading {track['title']}…")
                 try:
-                    resolved, command = await wait_for(asyncio.create_task(background(resolve_audio_stream, track["webpage_url"])))
+                    resolved, command = await wait_for(asyncio.create_task(background(resolve_audio_stream, track["webpage_url"], retry=retry)))
                     if command == "stop":
                         return 0
                     if command == "previous":
@@ -154,7 +157,12 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
                     display.message(f"Playback failed: {error}")
             if source:
                 token += 1
-                partial, final = make_partial_record_path(track["title"], track["id"]) if auto_save and not track.get("local_path") else ("", "")
+                partial = final = ""
+                if auto_save and not track.get("local_path"):
+                    try:
+                        partial, final = make_partial_record_path(track["title"], track["id"])
+                    except OSError:
+                        display.message("Cannot write to Music. Playing without recording.")
                 player.play_source(source, token=token, partial_path=partial, final_path=final, headers=headers)
                 announced = False
                 artwork = None
@@ -214,6 +222,10 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
                             display.message(f"Saved {track['title']}")
                         break
                     if phase == "error":
+                        if not retry and not announced and not track.get("local_path"):
+                            player.finalize_recording()
+                            retry_index = index
+                            break
                         display.message(f"Playback failed: {state.get('error')}")
                         break
                     try:
@@ -256,6 +268,8 @@ async def play_lite(target: str, radio: bool, save: bool | None) -> int:
                         player.seek(-10 if command == "back" else 10)
             else:
                 status = 1
+            if retry_index is not None:
+                continue
             index += 1
             if index >= len(tracks) and recommendations:
                 additions, command = await wait_for(recommendations)

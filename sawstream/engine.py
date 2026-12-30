@@ -59,7 +59,7 @@ class HeadlessMPV:
         try:
             self._proc = subprocess.Popen(
                 [
-                    "mpv", "--no-config", "--no-video", "--no-terminal", "--idle=yes",
+                    "mpv.exe" if os.name == "nt" else "mpv", "--no-config", "--no-video", "--no-terminal", "--idle=yes",
                     "--audio-display=no", "--cache=yes", "--cache-secs=15", "--network-timeout=12",
                     "--demuxer-max-bytes=8MiB", "--demuxer-max-back-bytes=0",
                     "--ytdl=no", "--volume-max=150", f"--volume={self.initial_volume}",

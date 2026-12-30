@@ -1,4 +1,4 @@
-"""Terminal-native typography, halftone world map, player meters and key hints."""
+"""Terminal-native typography, player meters and key hints."""
 
 from rich.cells import cell_len
 from rich.text import Text
@@ -6,7 +6,7 @@ from textual import events
 from textual.message import Message
 from textual.widgets import Static
 
-from sawstream.land import LAND, WIDTH
+
 
 LIME = "#d0f64b"
 WHITE = "#f4f6ed"
@@ -56,35 +56,6 @@ def banner(width: int) -> Text:
                            for x in reversed(range(bits)))
             logo.append(line, WHITE if i < 3 else LIME)
     return logo
-
-
-def world(width: int, height: int) -> Text:
-    """Sample the bundled land mask into a 2 × 4 braille grid per cell."""
-    dots = ((1, 8), (2, 16), (4, 32), (64, 128))
-    colors = ("#354841", "#526f50", "#719456", "#97b95b", "#b6d85f")
-    out = Text(no_wrap=True)
-    # A few illuminated points in the printed map, independent of mirror health.
-    lights = {(int(width * x), int(height * y)) for x, y in
-              ((.162, .33), (.373, .756), (.5, .24), (.72, .54), (.883, .35), (.92, .82))}
-    for row in range(height):
-        if row:
-            out.append("\n")
-        for col in range(width):
-            mask = 0
-            for j, pair in enumerate(dots):
-                y = int((row + (j + .5) / 4) / height * len(LAND))
-                for i, bit in enumerate(pair):
-                    x = int((col + (i + .5) / 2) / width * WIDTH)
-                    if LAND[y] & (1 << x):
-                        mask |= bit
-            if (col, row) in lights:
-                out.append("◆", GOLD if col % 2 else LIME)
-            elif mask:
-                shade = int(5 * (1 - abs(row / height - .42) - abs(col / width - .6) * .65))
-                out.append(chr(0x2800 + mask), colors[max(0, min(4, shade))])
-            else:
-                out.append("·" if col % 3 == 0 and row % 2 == 0 else " ", "#25332e")
-    return out
 
 
 class Meter(Static):

@@ -26,7 +26,8 @@ from textual.widgets import (
     TabPane,
 )
 
-from sawstream.deck import Meter, banner, hints, track_cells, world
+from sawstream.deck import Meter, banner, hints, track_cells
+from sawstream.scene import scene
 from sawstream.dialogs import Dialog, HELP
 from sawstream.artwork import idle_artwork, mini_idle_artwork
 from sawstream.background import background as _background
@@ -158,6 +159,7 @@ class SawStreamApp(App):
         self._play_lock = threading.Lock()
         self._pending_first_frame = False
         self._player_view = None
+        self._home_frame = 0
         self._prefetch = None
         self._active_track = None
         self._radio_active = False
@@ -432,7 +434,8 @@ class SawStreamApp(App):
         atlas.display = show_world
         if show_world:
             columns = min(70, usable - logo_width - 6)
-            atlas.update(world(columns, 7 if height < 22 else 9 if height < 30 else 10))
+            self._scene_size = (columns, 7 if height < 22 else 9 if height < 30 else 10)
+            atlas.update(scene(*self._scene_size, self._home_frame))
         self.query_one("#min-welcome", Static).update(banner(width - 4))
         self.query_one("#min-welcome").display = not self._visualizer_enabled and height >= 19
         self._update_hints()
@@ -551,6 +554,16 @@ class SawStreamApp(App):
         else:
             self.set_status("No saved queue · Ctrl+S to save one")
 
+    def _animate_home(self):
+        if self.queue or self.minimal_mode or not self.query("#world"):
+            return
+        if self.query_one("#tabs").active != "tab-np":
+            return
+        atlas = self.query_one("#world", Static)
+        if atlas.display and hasattr(self, "_scene_size"):
+            self._home_frame += 1
+            atlas.update(scene(*self._scene_size, self._home_frame))
+
     def on_mount(self) -> None:
         self.run_worker(self.desktop.connect())
         # Repeated transport clicks should not be swallowed by a button animation.
@@ -568,6 +581,8 @@ class SawStreamApp(App):
         if not self.minimal_mode:
             self.query_one("#queue-table").focus()
         self.set_interval(0.25, self.poll_player)
+        if not self.is_headless:
+            self.set_interval(0.1, self._animate_home)
         self._visualizer_timer = self.set_interval(0.067, self.tick_visualizer, pause=True)
         if self.minimal_mode:
             self._apply_minimal_mode(True)
@@ -874,7 +889,7 @@ class SawStreamApp(App):
             if phase == "error" and self._pending_stream_retry and not state.get("pos"):
                 self._prefetch = None
                 self.play_queue_index(self.queue_idx, retry=True)
-                self.set_status("Stream failed · Refreshing playback URL once…")
+                self.set_status("Stream failed · Trying another audio format…")
                 return
             if phase == "error":
                 self._track_failed(state.get("error", "Playback failed"))
@@ -1214,10 +1229,10 @@ class SawStreamApp(App):
         self.query_one("#min-title", Static).update(track["title"])
         self.query_one("#min-author", Static).update(track.get("author", ""))
         self.refresh_queue_table()
-        self._load_track(self._play_token, track, self.settings.get("auto_save_music"))
+        self._load_track(self._play_token, track, self.settings.get("auto_save_music"), retry)
 
     @work(group="play_track", exclusive=True)
-    async def _load_track(self, token: int, track: dict, auto_save: bool):
+    async def _load_track(self, token: int, track: dict, auto_save: bool, retry=False):
         try:
             track = await asyncio.to_thread(lambda: SavedMusic().find(track))
             local = track.get("local_path")
@@ -1231,7 +1246,10 @@ class SawStreamApp(App):
                     track["title"] = Path(local).stem.rsplit(" [", 1)[0]
             else:
                 url = track.get("webpage_url")
-                resolved = await _background(self._resolve_audio, url) if url else None
+                if retry and url:
+                    resolved = await _background(resolve_audio_stream, url, retry=True)
+                else:
+                    resolved = await _background(self._resolve_audio, url) if url else None
                 if not resolved:
                     raise RuntimeError("No audio stream available")
                 source = resolved.pop("stream_url")
@@ -1246,6 +1264,8 @@ class SawStreamApp(App):
             saved = await asyncio.to_thread(self._start_player, token, track, source, headers, auto_save)
             if saved:
                 self.scan_library()
+            if track.pop("_recording_unavailable", False):
+                source_tag = "Streaming · Cannot write to Music"
             self._show_track(token, track, source_tag)
         except Exception as error:
             self._load_failed(token, str(error))
@@ -1255,7 +1275,13 @@ class SawStreamApp(App):
             if token != self._play_token:
                 return False
             recording = auto_save and self.settings["auto_save_music"]
-            partial, final = make_partial_record_path(track["title"], track["id"]) if recording else ("", "")
+            partial = final = ""
+            if recording:
+                try:
+                    partial, final = make_partial_record_path(track["title"], track["id"])
+                except OSError:
+                    # A protected or read-only Music folder must not block playback.
+                    track["_recording_unavailable"] = True
             try:
                 saved = self.mpv.play_source(source, token=token, partial_path=partial, final_path=final, headers=headers)
                 if token != self._play_token:
@@ -1444,17 +1470,23 @@ class SawStreamApp(App):
         self.call_from_thread(self._end_work, message)
 
     def spawn_detached_video(self, url: str, title: str = "") -> None:
+        try:
+            self._open_video(url, title)
+        except OSError as exc:
+            self.set_status(f"Could not launch video · {exc} · Run sawstream --doctor")
+
+    def _open_video(self, url: str, title: str) -> None:
         url = normalize_url(url)
         vid_id = extract_vid_id(url)
         local_vid = find_offline_file(VIDEO_DIR, vid_id=vid_id) if vid_id else None
         if local_vid:
-            subprocess.Popen(["mpv", "--no-terminal", "--really-quiet", local_vid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["mpv.exe" if os.name == "nt" else "mpv", "--no-terminal", "--really-quiet", local_vid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.set_status(f"[OFFLINE VIDEO] {Path(local_vid).name}")
             return
 
         from sawstream.cli import ytdlp_hook
 
-        cmd = ["mpv", "--no-terminal", "--really-quiet", ytdlp_hook()]
+        cmd = ["mpv.exe" if os.name == "nt" else "mpv", "--no-terminal", "--really-quiet", ytdlp_hook()]
         if self.settings.get("auto_save_video") and vid_id:
             VIDEO_DIR.mkdir(parents=True, exist_ok=True)
             out_path = str(VIDEO_DIR / f"{sanitize_filename(title or vid_id)} [{vid_id}].mkv")
@@ -1486,7 +1518,7 @@ class SawStreamApp(App):
     def launch_anime(self, title: str, dub: bool = False) -> None:
         local = find_offline_file(ANIME_DIR, exact_title=title)
         if local:
-            subprocess.Popen(["mpv", "--no-terminal", "--really-quiet", local], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["mpv.exe" if os.name == "nt" else "mpv", "--no-terminal", "--really-quiet", local], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.set_status(f"[OFFLINE ANIME] {Path(local).name}")
             return
         ANIME_DIR.mkdir(parents=True, exist_ok=True)
@@ -1506,7 +1538,7 @@ class SawStreamApp(App):
     def launch_movie(self, title: str) -> None:
         local = find_offline_file(MOVIE_DIR, exact_title=title)
         if local:
-            subprocess.Popen(["mpv", "--no-terminal", "--really-quiet", local], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["mpv.exe" if os.name == "nt" else "mpv", "--no-terminal", "--really-quiet", local], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.set_status(f"[OFFLINE MOVIE] {Path(local).name}")
             return
         MOVIE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1693,7 +1725,7 @@ class SawStreamApp(App):
         if item["kind"] == "MUSIC":
             self.replace_queue([item])
         else:
-            subprocess.Popen(["mpv", "--no-terminal", "--really-quiet", item["local_path"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(["mpv.exe" if os.name == "nt" else "mpv", "--no-terminal", "--really-quiet", item["local_path"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.set_status(f"[OFFLINE {item['kind']}] {item['title'][:50]}")
 
     # --- INPUTS ---

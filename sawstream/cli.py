@@ -17,6 +17,9 @@ def ytdlp_hook() -> str:
 
 
 def main() -> None:
+    if os.name == "nt":
+        from sawstream.wintools import configure
+        configure()
     runtime = Path(sys.prefix).parent / "runtime/node_modules/.bin"
     if runtime.is_dir():
         os.environ["PATH"] = str(runtime) + os.pathsep + os.environ.get("PATH", "")
@@ -41,11 +44,13 @@ def main() -> None:
     args = parser.parse_args()
     if args.doctor:
         print(f"SawStream {__version__}  /  Python {sys.version.split()[0]}  /  {sys.platform}")
+        print(f"Python: {sys.executable}  /  App: {__file__}")
         for tool, feature in (("mpv", "playback"), ("ffmpeg", "conversion"), ("ffprobe", "media inspection"),
                               ("deno", "YouTube"), ("ani-cli", "anime"), ("lobster", "movies"),
                               ("parec", "PulseAudio"), ("pw-cat", "PipeWire")):
-            print(f"{tool:10} {feature:18} {shutil.which(tool) or 'missing'}")
-        if not shutil.which("mpv"):
+            exe = "mpv.exe" if os.name == "nt" and tool == "mpv" else tool
+            print(f"{tool:10} {feature:18} {shutil.which(exe) or 'missing'}")
+        if not shutil.which("mpv.exe" if os.name == "nt" else "mpv"):
             parser.exit(1, "Install mpv and reopen the terminal for playback.\n")
         return
     if args.add_playlist or args.playlists or args.remove_playlist or args.refresh_playlists:

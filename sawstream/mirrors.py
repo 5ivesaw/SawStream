@@ -161,9 +161,13 @@ def extract_media_in_process(url: str) -> list[dict]:
     }]
 
 
-def resolve_audio_stream(webpage_url: str) -> dict | None:
+def resolve_audio_stream(webpage_url: str, *, retry=False) -> dict | None:
+    # Prefer HLS on Windows. A failed first load should try a different transport.
+    hls = "bestaudio[protocol^=m3u8]/best[protocol^=m3u8]/bestaudio/best"
+    direct_format = "bestaudio[protocol=https]/bestaudio/best"
+    preferred = hls if (os.name == "nt") != retry else direct_format
     try:
-        direct = _extract_audio(webpage_url)
+        direct = _extract_audio(webpage_url, preferred)
         if direct:
             return direct
     except yt_dlp.utils.DownloadError:
@@ -178,6 +182,14 @@ def resolve_audio_stream(webpage_url: str) -> dict | None:
     return None
 
 
+def playback_headers(source, headers):
+    # mpv applies custom headers to every HLS segment, including redirected hosts.
+    host = (urllib.parse.urlsplit(source).hostname or "").rstrip(".")
+    if host == "googlevideo.com" or host.endswith(".googlevideo.com"):
+        return {}
+    return headers or {}
+
+
 def _extract_audio(webpage_url, preferred="bestaudio/best"):
     opts = {
         "quiet": True,
@@ -189,6 +201,8 @@ def _extract_audio(webpage_url, preferred="bestaudio/best"):
         "retries": 0,
         "extractor_retries": 0,
     }
+    if os.name == "nt" and preferred.startswith("bestaudio[protocol^=m3u8]"):
+        opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "web_safari"]}}
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(webpage_url, download=False)
         if info and "entries" in info:
@@ -199,7 +213,7 @@ def _extract_audio(webpage_url, preferred="bestaudio/best"):
     return {
         "id": vid,
         "stream_url": info["url"],
-        "http_headers": info.get("http_headers") or {},
+        "http_headers": playback_headers(info["url"], info.get("http_headers")),
         "title": info.get("track") or info.get("title") or "Unknown Track",
         "author": info.get("artist") or info.get("uploader") or info.get("channel") or "Unknown",
         "duration": info.get("duration") or 0,

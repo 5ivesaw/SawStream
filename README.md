@@ -16,7 +16,7 @@ Select a track with the arrow keys. **Enter** plays one track. **Shift+Enter** q
 
 Click the progress bar to seek, or adjust the volume in the mixer. The playback strip stays available while you browse other tabs. **F1** returns to the current track. Use **v** for the compact player and **?** for shortcuts.
 
-The full layout works best at 114 columns or wider. In narrower terminals the artwork, mixer and controls adapt to the available space. Use a font with Unicode block and braille glyphs. The map uses [Natural Earth land data](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/) and renders locally. Its points are decorative. Live service checks are in **8 Mirrors**.
+The full layout works best at 114 columns or wider. In narrower terminals the artwork, mixer and controls adapt to the available space. Use a font with Unicode block and braille glyphs. The ASCII car animates on the home screen. To use your own local animation, save a GIF as `~/.config/sawstream/home.gif` (Windows `$HOME\.config\sawstream\home.gif`) and restart. The player uses the first 80 frames, up to 12 MB and two megapixels per frame. Live service checks are in **8 Mirrors**.
 
 The layout draws on the keyboard navigation in [spotify-player](https://github.com/aome510/spotify-player) and the album art and pane layouts in [rmpc](https://github.com/mierak/rmpc).
 
@@ -37,7 +37,8 @@ The layout draws on the keyboard navigation in [spotify-player](https://github.c
 SawStream/
 ├── sawstream/
 │   ├── app.py        # Textual TUI, live equalizer, keybindings & deck controls
-│   ├── deck.py       # Wordmark, world map, timeline and volume controls
+│   ├── deck.py       # Wordmark, timeline and volume controls
+│   ├── scene.py      # Animated ASCII car and local GIF reader
 │   ├── player.tcss   # Responsive layouts, colors and focus states
 │   ├── engine.py     # Persistent mpv IPC, media events, and atomic recording
 │   ├── mirrors.py    # Search, media catalogs, and mirror health checks
@@ -64,6 +65,16 @@ python -c "import urllib.request as u; exec(u.urlopen('https://raw.githubusercon
 This executes [install.py](install.py) from main. It installs into a per-user virtual environment, checks for mpv, FFmpeg and Deno, and invokes WinGet, Homebrew, apt, pacman or dnf where available. Linux can use npm for Deno. System packages may require administrator approval. Reopen your terminal and run `sawstream --doctor` to check PATH. The installer preserves existing launchers. From a checkout use `python install.py --local` for editable development.
 
 The deck and Lite player use mpv named pipes on Windows and Unix sockets elsewhere. Linux desktop controls require MPRIS and live visualization uses PulseAudio or PipeWire. Anime and movie streaming need optional `ani-cli` and `lobster` executables on PATH. Catalog searches work without them. **Where to watch** opens a JustWatch search in the browser for the selected title. Set `SAWSTREAM_REGION` to a supported two-letter country code to change the default US catalog.
+
+### Windows repair
+
+Close SawStream and paste this single line into PowerShell to refresh the installation and start the repaired copy immediately.
+
+```powershell
+python -c "import urllib.request as u; exec(u.urlopen('https://raw.githubusercontent.com/5ivesaw/SawStream/main/install.py').read())" --launch
+```
+
+The installer checks existing MPV Player and WinGet folders, even if PATH has not refreshed. To see the exact interpreter, package and mpv in use, run `sawstream --doctor`. If another launcher takes precedence, use `& "$env:LOCALAPPDATA\SawStream\bin\sawstream.cmd"`.
 
 ## Music and gaming
 

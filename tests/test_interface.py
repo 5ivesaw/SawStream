@@ -7,7 +7,8 @@ from rich.cells import cell_len
 
 from sawstream.app import SawStreamApp
 from sawstream.artwork import idle_artwork
-from sawstream.deck import banner, world
+from sawstream.deck import banner
+from sawstream.scene import scene
 from sawstream.storage import DEFAULT_SETTINGS
 
 
@@ -15,7 +16,7 @@ class ArtworkTests(unittest.TestCase):
     def test_cell_widths(self):
         for width in (9, 54, 55, 60, 68, 95):
             self.assertLessEqual(max(map(cell_len, banner(width).plain.splitlines())), width)
-        for picture, cols, rows in ((world(49, 9), 49, 9), (world(31, 7), 31, 7),
+        for picture, cols, rows in ((scene(49, 9), 49, 9), (scene(31, 7), 31, 7),
                                     (idle_artwork(), 22, 9)):
             lines = picture.plain.splitlines()
             self.assertEqual([cell_len(line) for line in lines], [cols] * rows)
@@ -73,6 +74,8 @@ class InterfaceTests(unittest.IsolatedAsyncioTestCase):
         app = self.app
         async with app.run_test(size=(124, 24)) as pilot:
             self.assertTrue(app.query_one("#world").display)
+            app._animate_home()
+            self.assertEqual(app._home_frame, 1)
             with patch.object(app, "_load_track") as start:
                 await pilot.press("down", "shift+enter")
                 start.assert_called_once()
