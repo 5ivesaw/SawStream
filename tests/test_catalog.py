@@ -37,10 +37,29 @@ class FallbackTests(unittest.TestCase):
             self.assertFalse(mirrors.fetch_anime_feed("other")[0])
 
     def test_movie_fallback(self):
-        with patch.object(mirrors, "http_json", side_effect=[{}, {}, {}, [{"name": "Show"}]]):
+        with patch.object(mirrors, "CINEMETA_MIRRORS", ["https://one.test", "https://two.test"]), \
+                patch.object(mirrors, "http_json", side_effect=[{}, {}, {}, [{"name": "Show"}]]):
             rows, source = mirrors.fetch_movies_feed("test")
             self.assertEqual(source, "TVMAZE API")
             self.assertEqual(rows[0][-1], "Show")
+
+    def test_movie_catalog_rejects_invalid_results_and_tries_second_host(self):
+        invalid = {"metas": [{"type": "series", "name": "Wrong kind"}, {"type": "movie"}]}
+        valid = {"metas": [{"type": "movie", "name": "A/B", "releaseInfo": "2024"}]}
+        with patch.object(mirrors, "CINEMETA_MIRRORS", ["https://one.test", "https://two.test"]), \
+                patch.object(mirrors, "http_json", side_effect=[TimeoutError(), invalid, valid]) as fetch:
+            rows, source = mirrors.fetch_movies_feed("A/B")
+            self.assertEqual(rows, [("A/B", "2024", "—", "Movie", "A/B")])
+            self.assertIn("two.test", source)
+            self.assertEqual(fetch.call_args.args[0], "https://two.test/catalog/movie/top/search=A%2FB.json")
+
+    def test_movie_home_has_year_rating_and_genres(self):
+        movie = dict(type="movie", name="Test", year=1999, imdbRating="8.2", genres=["Drama", "Action"])
+        with patch.object(mirrors, "CINEMETA_MIRRORS", ["https://one.test"]), \
+                patch.object(mirrors, "http_json", return_value={"metas": [movie]}) as fetch:
+            rows, _ = mirrors.fetch_movies_feed()
+            self.assertEqual(rows, [("Test", "1999", "8.2/10", "Drama, Action", "Test")])
+            self.assertEqual(fetch.call_args.args[0], "https://one.test/catalog/movie/top.json")
 
     def test_backoff(self):
         with patch.object(mirrors, "_json_request", side_effect=TimeoutError()) as get:

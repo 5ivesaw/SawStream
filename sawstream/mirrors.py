@@ -22,7 +22,7 @@ def _hosts(name, defaults):
 
 PIPED_MIRRORS = _hosts("PIPED", ["https://api.piped.private.coffee", "https://pipedapi.ducks.party"])
 INVIDIOUS_MIRRORS = _hosts("INVIDIOUS", ["https://invidious.materialio.us"])
-YTS_MIRRORS = ["https://yts.lt/api/v2", "https://yts.am/api/v2"]
+CINEMETA_MIRRORS = _hosts("CINEMETA", ["https://v3-cinemeta.strem.io", "https://cinemeta-live.strem.io"])
 
 
 def http_json(url, data=None, timeout=4):
@@ -340,6 +340,29 @@ def fetch_anime_feed(query: str = ""):
     return [], "ANIME MIRRORS FAILED"
 
 
+def _cinemeta_url(host, query):
+    search = "/search=" + urllib.parse.quote(query, safe="") if query else ""
+    return f"{host}/catalog/movie/top{search}.json"
+
+
+def _movie_rows(data):
+    rows = []
+    for item in data["metas"]:
+        if not isinstance(item, dict) or item.get("type") != "movie":
+            continue
+        title = item.get("name")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        year = str(item.get("releaseInfo") or item.get("year") or "—")[:4]
+        rating = item.get("imdbRating")
+        genres = item.get("genres") or []
+        genre = ", ".join(str(g) for g in genres[:2]) if isinstance(genres, list) else ""
+        rows.append((title, year, f"{rating}/10" if rating else "—", genre or "Movie", title))
+        if len(rows) == 25:
+            break
+    return rows
+
+
 @catalog.cached_feed
 def fetch_movies_feed(query: str = ""):
     if query:
@@ -352,14 +375,12 @@ def fetch_movies_feed(query: str = ""):
                 return rows, "IMDb"
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
-    for base in YTS_MIRRORS:
+    for host in CINEMETA_MIRRORS:
         try:
-            url = f"{base}/list_movies.json?query_term={urllib.parse.quote(query)}&limit=25" if query else f"{base}/list_movies.json?sort_by=download_count&limit=25"
-            movies = http_json(url, timeout=4).get("data", {}).get("movies") or []
-            out = [(m.get("title", "Unknown")[:52], str(m.get("year", "")), f"{m.get('rating', '--')}/10", ", ".join((m.get("genres") or [])[:2])[:22], m.get("title", "")) for m in movies]
-            if out:
-                return out, f"YTS ({base.split('//')[1].split('/')[0]})"
-        except Exception:
+            rows = _movie_rows(http_json(_cinemeta_url(host, query)))
+            if rows:
+                return rows, f"Cinemeta · {urllib.parse.urlsplit(host).hostname}"
+        except (OSError, ValueError, KeyError, TypeError):
             continue
 
     try:
@@ -384,7 +405,8 @@ def ping_all_mirrors() -> list[tuple[str, str, str, str]]:
         ("IMDb", "https://v3.sg.media-imdb.com/suggestion/m/matrix.json", None, lambda d: d["d"][0]["l"]),
         ("TVMAZE", "https://api.tvmaze.com/shows/1", None, lambda d: d["name"]),
     ]
-    endpoints.extend(("YTS", host + "/list_movies.json?limit=1", None, lambda d: d["data"]["movies"][0]["title"]) for host in YTS_MIRRORS)
+    endpoints.extend(("Cinemeta", _cinemeta_url(host, "The Matrix"), None, _movie_rows)
+                     for host in CINEMETA_MIRRORS)
     endpoints.extend(("PIPED", host, None, None) for host in PIPED_MIRRORS)
     endpoints.extend(("INVIDIOUS", host, None, None) for host in INVIDIOUS_MIRRORS)
 
