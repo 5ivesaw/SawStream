@@ -41,17 +41,27 @@ class InterfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.queue_idx, 1)
             self.assertEqual(app.queue, app._home_tracks)
             self.assertIsNot(app.queue[0], app._home_tracks[0])
+            footer = app.query_one("#shortcuts")
             for width, height in ((62, 18), (80, 24), (90, 24), (100, 26), (124, 24)):
                 await pilot.resize_terminal(width, height)
-                await pilot.pause()
+                # Textual batches resize events. Wait for the rendered layout,
+                # not just the headless driver's new dimensions.
+                for _ in range(25):
+                    await pilot.pause(0.04)
+                    if (footer.region.right, footer.region.bottom) == (width, height):
+                        break
+                self.assertEqual((footer.region.right, footer.region.bottom), (width, height))
                 controls = app.query_one("#np-controls")
                 for button in controls.query("Button"):
                     if button.display:
                         self.assertLessEqual(button.region.right, controls.region.right)
                 self.assertEqual(app.query_one("#queue-table").max_scroll_x, 0)
                 self.assertTrue(all(tab.region.right <= width for tab in app.query("Tab")))
-            await pilot.click("#q-clear")
+            clear = app.query_one("#q-clear")
+            self.assertTrue(await pilot.click(clear, offset=(clear.size.width // 2, 0)))
+            await pilot.pause()
             self.assertFalse(app.queue)
+            self.assertEqual(app.focused.id, "queue-table")
             self.assertEqual(app.query_one("#np-progress").total, 0)
 
     async def test_meters_dock_and_contextual_search(self):
