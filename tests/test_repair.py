@@ -58,14 +58,23 @@ class RepairTests(unittest.TestCase):
             self.assertEqual(locate.call_count, 4)
             self.assertIn("MPV Player", os.environ["PATH"])
 
-    def test_gif_frames_and_car(self):
-        with TemporaryDirectory() as directory, patch.object(scene, "CONFIG_DIR", Path(directory)):
-            self.assertNotEqual(scene.scene(44, 9, 0).plain, scene.scene(44, 9, 5).plain)
+    def test_animation_banks(self):
+        for width, height in scene.SIZES:
+            data = scene._bank(width, height)
+            size = width * height * 4
+            self.assertEqual(len(data), scene.COUNT * size)
+            self.assertTrue(all(32 <= char < 127 for char in data[::4]))
+            frames = {data[i:i + size] for i in range(0, len(data), size)}
+            self.assertEqual(len(frames), scene.COUNT)
+
+    def test_local_gif_frames(self):
+        with TemporaryDirectory() as directory:
             a, b = [Image.new("RGB", (10, 10), color) for color in ("white", "black")]
-            a.save(Path(directory, "home.gif"), save_all=True, append_images=[b], duration=100)
-            first = scene.scene(34, 7, 0).plain
-            self.assertNotEqual(first, scene.scene(34, 7, 1).plain)
-            self.assertEqual(first, scene.scene(34, 7, 2).plain)
+            path = Path(directory, "home.gif")
+            a.save(path, save_all=True, append_images=[b], duration=100)
+            frames = scene._gif(path, 34, 7)
+            self.assertEqual(len(frames), 12)
+            self.assertNotEqual(frames[0][0].text, frames[6][0].text)
 
 
 class StreamTests(unittest.TestCase):

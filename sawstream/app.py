@@ -27,7 +27,7 @@ from textual.widgets import (
 )
 
 from sawstream.deck import Meter, banner, hints, track_cells
-from sawstream.scene import scene
+from sawstream.scene import HomeAnimation
 from sawstream.dialogs import Dialog, HELP
 from sawstream.artwork import idle_artwork, mini_idle_artwork
 from sawstream.background import background as _background
@@ -159,7 +159,6 @@ class SawStreamApp(App):
         self._play_lock = threading.Lock()
         self._pending_first_frame = False
         self._player_view = None
-        self._home_frame = 0
         self._prefetch = None
         self._active_track = None
         self._radio_active = False
@@ -249,7 +248,7 @@ class SawStreamApp(App):
                             yield Static("❯", id="prompt")
                             yield Input(placeholder="Search music or paste a link", id="home-input")
                             yield Static("/", id="search-key")
-                    yield Static(id="world", markup=False)
+                    yield HomeAnimation()
                 with Horizontal(id="np-top"):
                     with Horizontal(id="record", classes="panel"):
                         yield Static(idle_artwork(), id="np-thumb", markup=False)
@@ -422,20 +421,15 @@ class SawStreamApp(App):
                               ("short", height < 30), ("tight", height < 22), ("tiny", tiny)):
             screen.set_class(enabled, name)
         usable = width - (0 if width < 68 else 2 if width < 90 else 4)
-        show_world = usable >= 87 and not tiny
-        big = usable >= (102 if show_world else 72)
+        show_scene = usable >= 87 and not tiny
+        big = usable >= (102 if show_scene else 72)
         wordmark = banner(9 if tiny else 68 if big else 55)
         self.query_one("#welcome", Static).update(wordmark)
         heading = self.query_one("#heading")
         logo_width = len(wordmark.plain.splitlines()[0])
         heading.styles.width = min(usable, logo_width + 4) if not tiny else usable
-        self.query_one("#hero").styles.align_horizontal = "left" if show_world else "center"
-        atlas = self.query_one("#world", Static)
-        atlas.display = show_world
-        if show_world:
-            columns = min(70, usable - logo_width - 6)
-            self._scene_size = (columns, 7 if height < 22 else 9 if height < 30 else 10)
-            atlas.update(scene(*self._scene_size, self._home_frame))
+        self.query_one("#hero").styles.align_horizontal = "left" if show_scene else "center"
+        self.query_one(HomeAnimation).display = show_scene
         self.query_one("#min-welcome", Static).update(banner(width - 4))
         self.query_one("#min-welcome").display = not self._visualizer_enabled and height >= 19
         self._update_hints()
@@ -554,16 +548,6 @@ class SawStreamApp(App):
         else:
             self.set_status("No saved queue · Ctrl+S to save one")
 
-    def _animate_home(self):
-        if self.queue or self.minimal_mode or not self.query("#world"):
-            return
-        if self.query_one("#tabs").active != "tab-np":
-            return
-        atlas = self.query_one("#world", Static)
-        if atlas.display and hasattr(self, "_scene_size"):
-            self._home_frame += 1
-            atlas.update(scene(*self._scene_size, self._home_frame))
-
     def on_mount(self) -> None:
         self.run_worker(self.desktop.connect())
         # Repeated transport clicks should not be swallowed by a button animation.
@@ -581,8 +565,6 @@ class SawStreamApp(App):
         if not self.minimal_mode:
             self.query_one("#queue-table").focus()
         self.set_interval(0.25, self.poll_player)
-        if not self.is_headless:
-            self.set_interval(0.1, self._animate_home)
         self._visualizer_timer = self.set_interval(0.067, self.tick_visualizer, pause=True)
         if self.minimal_mode:
             self._apply_minimal_mode(True)

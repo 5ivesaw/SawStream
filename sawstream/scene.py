@@ -1,63 +1,68 @@
-"""Bounded, local-only ASCII animation for the home screen."""
+"""Cached ASCII playback for the home panel. No executable animation files."""
+
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
+from time import monotonic
+from zipfile import ZipFile
 
 from PIL import Image, ImageOps
-from rich.text import Text
+from rich.color import Color
+from rich.segment import Segment
+from rich.style import Style
+from textual import work
+from textual.geometry import Region
+from textual.strip import Strip
+from textual.widget import Widget
 
 from sawstream.storage import CONFIG_DIR
 
-CAR = (
-    r"      _____________      ",
-    r"    _/___/__|__\___\_    ",
-    r" __/______  |  ______\__ ",
-    r"|[====]===\_V_/===[====]|",
-    r"'-.______/#####\______.-'",
-    r"  [__]             [__]  ",
-)
+# The supplied 18 × 50 ms loop has three interpolated samples per source frame.
+FPS = 60
+COUNT = 54
+SIZES = ((26, 5), (28, 5), (32, 6), (34, 6), (38, 7), (40, 7),
+         (44, 8), (46, 8), (50, 9), (52, 9), (56, 10))
+BACKGROUND = "#080b0e"
+BLANK = Style(bgcolor=BACKGROUND)
 
 
-def getaway(width, height, frame=0):
-    """Scroll a skyline behind a coupe, with passing lane markers."""
-    out = Text(no_wrap=True)
-    left = (width - 25) // 2 + (0, 1, 1, 0, -1, -1)[frame // 4 % 6]
-    top = height - 7
+@lru_cache(maxsize=2)
+def _bank(width, height):
+    # Each archive entry contains a single resolution, packed as glyph/R/G/B.
+    with ZipFile(Path(__file__).with_name("nahieee.zip")) as archive:
+        data = archive.read(str(width))
+    if len(data) != width * height * COUNT * 4:
+        raise ValueError("Invalid home animation size")
+    return data
+
+
+@lru_cache(maxsize=2048)
+def _ink(rgb):
+    return Style(color=Color.from_rgb(*rgb), bgcolor=BACKGROUND)
+
+
+@lru_cache(maxsize=COUNT * 2)
+def _frame(width, height, index):
+    """Build a frame once, including its terminal colors, grouping adjacent runs."""
+    data = _bank(width, height)
+    start = index * width * height * 4
+    lines = []
     for y in range(height):
-        if y:
-            out.append("\n")
-        for x in range(width):
-            u, v = x - left, y - top
-            col = x + frame // 2
-            roof = (col // 5 * 13 + (col // 5) ** 2) % 5
-            char, color = " ", "#17262e"
-            if v < 3 and y >= roof:
-                char = "|" if col % 5 == 0 else ":" if (col + y) % 3 else "."
-                color = "#548598" if (col // 5 + y) % 4 else "#ffab70"
-            elif v == 3:
-                char, color = "-", "#406775"
-            elif v > 3:
-                if abs(x - width // 2) == 11 + (v - 3) * 3:
-                    char, color = ("/" if u < 12 else "\\"), "#62dfbc"
-                elif (v - frame) % 3 == 0 and abs(x - width // 2) < 2:
-                    char, color = "=", "#fbca74"
-            if 0 <= v < 6 and 0 <= u < len(CAR[v]):
-                ch = CAR[v][u]
-                if ch != " " or (1 <= v <= 4 and 5 <= u < 20):
-                    char, color = ch, ("#d0f64b" if v < 3 else "#84c9c5")
-                    if v == 3 and (u < 7 or u > 17):
-                        color = "#fffde0" if (u < 7) == (frame % 10 < 5) else "#ff8754"
-                    if ch == "#":
-                        color = "#416272"
-            out.append(char, color)
-    return out
+        offset = start + y * width * 4
+        offsets = range(offset, offset + width * 4, 4)
+        runs = groupby(offsets, key=lambda i: data[i + 1:i + 4])
+        segments = [Segment(bytes(data[i] for i in cells).decode("ascii"), _ink(rgb))
+                    for rgb, cells in runs]
+        lines.append(Strip(segments, width))
+    return tuple(lines)
 
 
-@lru_cache(maxsize=1)
-def _frames(filename, width, height):
+def _gif(path, width, height):
+    """Decode an optional local override outside the UI loop."""
     ramp = " .:-=+*#%@"
+    ink = Style(color="#d0f64b", bgcolor=BACKGROUND)
     frames = []
     try:
-        path = Path(filename)
         if path.stat().st_size > 12_000_000:
             return ()
         with Image.open(path, formats=["GIF"]) as image:
@@ -68,19 +73,92 @@ def _frames(filename, width, height):
                     image.seek(i)
                 except EOFError:
                     break
-                small = ImageOps.fit(image.convert("RGB"), (width, 2 * height))
-                small = small.resize((width, height))
-                gray = small.convert("L")
-                lines = ["".join(ramp[p * len(ramp) // 256] for p in row)
-                         for row in (gray.crop((0, y, width, y+1)).tobytes()
-                                     for y in range(height))]
-                frames.extend([Text("\n".join(lines), style="#d0f64b", no_wrap=True)]
-                              * max(1, min(10, round(image.info.get("duration", 100) / 100))))
+                small = ImageOps.fit(image.convert("L"), (width, 2 * height))
+                gray = small.resize((width, height)).tobytes()
+                lines = []
+                for offset in range(0, len(gray), width):
+                    text = "".join(ramp[p * len(ramp) // 256] for p in gray[offset:offset + width])
+                    lines.append(Strip([Segment(text, ink)], width))
+                duration = max(1, min(FPS, round(image.info.get("duration", 100) * FPS / 1000)))
+                frames.extend([tuple(lines)] * duration)
     except (OSError, ValueError, SyntaxError, EOFError, IndexError, Image.DecompressionBombError):
         return ()
     return tuple(frames)
 
 
-def scene(width, height, frame=0):
-    frames = _frames(str(CONFIG_DIR / "home.gif"), width, height)
-    return frames[frame % len(frames)] if frames else getaway(width, height, frame)
+@lru_cache(maxsize=COUNT * 2)
+def _prepared(grid, index, width, height):
+    return _center(_frame(*grid, index), width, height)
+
+
+def _center(lines, width, height):
+    left = (width - lines[0].cell_length) // 2
+    right = width - left - lines[0].cell_length
+    top = (height - len(lines)) // 2
+    rows = [Strip.blank(width, BLANK)] * height
+    for y, line in enumerate(lines, top):
+        rows[y] = Strip.join((Strip.blank(left, BLANK), line, Strip.blank(right, BLANK)))
+    return tuple(rows)
+
+
+class HomeAnimation(Widget):
+    """Only repaint this rectangle. Skip stale frames instead of queuing them."""
+
+    def __init__(self):
+        super().__init__(id="home-animation")
+        self._clock = None
+        self._started = monotonic()
+        self.index = 0
+        self._override = ()
+        self._grid = None
+
+    def on_mount(self):
+        if not self.app.is_headless:
+            self._clock = self.set_interval(1 / FPS, self.advance, pause=True)
+
+    def on_show(self):
+        if self._clock:
+            self._clock.resume()
+
+    def on_hide(self):
+        if self._clock:
+            self._clock.pause()
+
+    def on_resize(self):
+        width, height = self.size
+        grid = next(((w, h) for w, h in reversed(SIZES) if w <= width and h <= height), None)
+        if grid != self._grid:
+            self._grid = grid
+            self._override = ()
+            self.index = 0
+            if grid and (CONFIG_DIR / "home.gif").is_file():
+                self._load_gif(grid)
+
+    @work(exclusive=True)
+    async def _load_gif(self, grid):
+        import asyncio
+        frames = await asyncio.to_thread(_gif, CONFIG_DIR / "home.gif", *grid)
+        if grid == self._grid and frames:
+            self._override = frames
+            self.index = 0
+            self.refresh()
+
+    def advance(self):
+        if self._grid is None or not self.screen.is_active:
+            return
+        index = int((monotonic() - self._started) * FPS) % (len(self._override) or COUNT)
+        if index != self.index:
+            self.index = index
+            self.refresh()
+
+    def render_lines(self, crop: Region) -> list[Strip]:
+        # A borderless fixed area can reuse the prepared strips without a full
+        # Rich layout or a second style pass. Respect Textual's partial redraws.
+        width, height = self.size
+        if not self._grid or width < self._grid[0] or height < self._grid[1]:
+            return [Strip.blank(crop.width, BLANK)] * crop.height
+        if self._override:
+            rows = _center(self._override[self.index], width, height)
+        else:
+            rows = _prepared(self._grid, self.index, width, height)
+        return [row.crop(crop.x, crop.right) for row in rows[crop.y:crop.bottom]]

@@ -8,7 +8,7 @@ from rich.cells import cell_len
 from sawstream.app import SawStreamApp
 from sawstream.artwork import idle_artwork
 from sawstream.deck import banner
-from sawstream.scene import scene
+from sawstream.scene import HomeAnimation, _prepared
 from sawstream.storage import DEFAULT_SETTINGS
 
 
@@ -16,10 +16,11 @@ class ArtworkTests(unittest.TestCase):
     def test_cell_widths(self):
         for width in (9, 54, 55, 60, 68, 95):
             self.assertLessEqual(max(map(cell_len, banner(width).plain.splitlines())), width)
-        for picture, cols, rows in ((scene(49, 9), 49, 9), (scene(31, 7), 31, 7),
-                                    (idle_artwork(), 22, 9)):
-            lines = picture.plain.splitlines()
-            self.assertEqual([cell_len(line) for line in lines], [cols] * rows)
+        lines = idle_artwork().plain.splitlines()
+        self.assertEqual([cell_len(line) for line in lines], [22] * 9)
+        for grid, cols, rows in (((46, 8), 49, 9), ((28, 5), 31, 7)):
+            frame = _prepared(grid, 0, cols, rows)
+            self.assertEqual([line.cell_length for line in frame], [cols] * rows)
 
 
 class InterfaceTests(unittest.IsolatedAsyncioTestCase):
@@ -73,9 +74,12 @@ class InterfaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_start_at_selection_and_resize_during_playback(self):
         app = self.app
         async with app.run_test(size=(124, 24)) as pilot:
-            self.assertTrue(app.query_one("#world").display)
-            app._animate_home()
-            self.assertEqual(app._home_frame, 1)
+            animation = app.query_one(HomeAnimation)
+            self.assertTrue(animation.display)
+            self.assertIsNotNone(animation._grid)
+            with patch("sawstream.scene.monotonic", return_value=animation._started + .125):
+                animation.advance()
+                self.assertEqual(animation.index, 7)
             with patch.object(app, "_load_track") as start:
                 await pilot.press("down", "shift+enter")
                 start.assert_called_once()

@@ -16,7 +16,7 @@ Select a track with the arrow keys. **Enter** plays one track. **Shift+Enter** q
 
 Click the progress bar to seek, or adjust the volume in the mixer. The playback strip stays available while you browse other tabs. **F1** returns to the current track. Use **v** for the compact player and **?** for shortcuts.
 
-The full layout works best at 114 columns or wider. In narrower terminals the artwork, mixer and controls adapt to the available space. Use a font with Unicode block and braille glyphs. The ASCII car animates on the home screen. To use your own local animation, save a GIF as `~/.config/sawstream/home.gif` (Windows `$HOME\.config\sawstream\home.gif`) and restart. The player uses the first 80 frames, up to 12 MB and two megapixels per frame. Live service checks are in **8 Mirrors**.
+The full layout works best at 114 columns or wider. In narrower terminals the artwork, mixer and controls adapt to the available space. Use a font with Unicode block and braille glyphs. The home screen plays the Nahieee ASCII animation at up to 60 FPS. It uses precomputed frames and pauses when hidden. To use your own local animation, save a GIF as `~/.config/sawstream/home.gif` (Windows `$HOME\.config\sawstream\home.gif`) and restart. The player uses the first 80 frames, up to 12 MB and two megapixels per frame. Live service checks are in **8 Mirrors**.
 
 The layout draws on the keyboard navigation in [spotify-player](https://github.com/aome510/spotify-player) and the album art and pane layouts in [rmpc](https://github.com/mierak/rmpc).
 
@@ -38,7 +38,8 @@ SawStream/
 ├── sawstream/
 │   ├── app.py        # Textual TUI, live equalizer, keybindings & deck controls
 │   ├── deck.py       # Wordmark, timeline and volume controls
-│   ├── scene.py      # Animated ASCII car and local GIF reader
+│   ├── scene.py      # Home animation and local GIF reader
+│   ├── nahieee.zip   # Precomputed ASCII frames for 11 panel sizes
 │   ├── player.tcss   # Responsive layouts, colors and focus states
 │   ├── engine.py     # Persistent mpv IPC, media events, and atomic recording
 │   ├── mirrors.py    # Search, media catalogs, and mirror health checks
