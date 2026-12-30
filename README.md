@@ -23,7 +23,11 @@
 
 Most CLI media wrappers hijack your terminal, dump raw `mpv` / PipeWire log spam, break whenever one scraper dies, and re-download the same song every time you replay it.
 
-**SawStream** runs everything inside one crimson-and-obsidian Textual TUI:
+![SawStream home deck at 124 columns](docs/deck.png)
+
+The deck opens on recent plays and featured tracks. Use the arrow keys and Enter to play a row, or press `/` to search or paste a link. Radio, Favorites and Offline are one click away. When playback starts the deck switches to artwork, playback controls and the queue. Clear the queue to return home.
+
+The layout draws on [Snacks.nvim’s dashboard](https://github.com/folke/snacks.nvim/blob/main/docs/dashboard.md) and the keyboard-driven [spotify-player](https://github.com/aome510/spotify-player).
 
 - **Headless `mpv`** — The deck uses one persistent IPC connection for playback events and controls. Cover art loads independently, and the deck prepares the next stream during playback.
 - **Offline-First + Atomic Auto-Save** — Streams directly via `mpv` `stream-record` into a staging cache and atomically moves finished tracks into `~/Music` (so skipping a song early never leaves corrupt half-files behind). Replaying any saved track skips the network completely.

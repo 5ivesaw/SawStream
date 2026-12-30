@@ -43,6 +43,33 @@ class StorageTests(unittest.TestCase):
 
 
 class DeckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_home_resize_search_and_play(self):
+        with patch("sawstream.app.load_history", return_value=[]), \
+                patch("sawstream.desktop.DesktopPlayer.connect"):
+            app = SawStreamApp()
+            async with app.run_test(size=(124, 24)) as pilot:
+                table = app.query_one("#queue-table")
+                self.assertGreater(table.row_count, 0)
+                self.assertFalse(app.query_one("#np-top").display)
+                self.assertIs(app.focused, table)
+                for width in (80, 124):
+                    await pilot.resize_terminal(width, 24)
+                    await pilot.pause()
+                    self.assertEqual(table.max_scroll_x, 0)
+                    self.assertLessEqual(app.query_one("#home-offline").region.right, width)
+                    logo = app.query_one("#welcome")
+                    self.assertLessEqual(max(map(len, logo.render().plain.splitlines())), logo.size.width)
+                with patch.object(app, "replace_queue") as play:
+                    await pilot.press("down", "enter")
+                    play.assert_called_once_with([app._home_tracks[1]])
+                await pilot.press("slash")
+                self.assertEqual(app.focused.id, "home-input")
+                with patch("sawstream.app.fetch_yt_feed", return_value=([], "test")):
+                    await pilot.press("a", "b", "enter")
+                    await pilot.pause()
+                    self.assertEqual(app.query_one("#tabs").active, "tab-music")
+                    self.assertEqual(app.query_one("#music-input").value, "ab")
+
     async def test_deck(self):
         with tempfile.TemporaryDirectory() as root, patch.object(storage, "CONFIG_DIR", Path(root)), \
                 patch("sawstream.app.load_settings", return_value=storage.DEFAULT_SETTINGS.copy()), \

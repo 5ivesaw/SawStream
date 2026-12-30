@@ -10,8 +10,8 @@ class Dialog(ModalScreen[bool]):
     DEFAULT_CSS = """
     Dialog { align: center middle; background: #000000 65%; }
     Dialog Vertical { width: 64; max-width: 96%; height: auto; max-height: 96%;
-        overflow-y: auto; padding: 1 2; border: round #ff5566; background: #101116; }
-    Dialog .heading { color: #ff707e; text-style: bold; margin-bottom: 1; }
+        overflow-y: auto; padding: 1 2; border: round #6ae4c5; background: #181f30; }
+    Dialog .heading { color: #6ae4c5; text-style: bold; margin-bottom: 1; }
     Dialog Horizontal { height: 3; margin-top: 1; align-horizontal: right; }
     """
     BINDINGS = [("escape", "close", "Close"), ("question_mark", "close", "Close")]

@@ -1,11 +1,8 @@
-import shutil
-from send2trash import send2trash
-from sawstream.dialogs import Dialog, HELP
-from sawstream.storage import save_queue, load_queue
 import asyncio
 import os
 import random
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -13,6 +10,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from urllib.parse import urlencode
 
+from send2trash import send2trash
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -21,7 +19,6 @@ from rich.text import Text
 from textual.widgets import (
     Button,
     DataTable,
-    Footer,
     Input,
     LoadingIndicator,
     ProgressBar,
@@ -30,18 +27,16 @@ from textual.widgets import (
     TabPane,
 )
 
-from sawstream import __version__
-from sawstream.artwork import (
-    idle_artwork,
-    mini_idle_artwork,
-)
+from sawstream.deck import banner, hints, track_cells
+from sawstream.dialogs import Dialog, HELP
+from sawstream.artwork import mini_idle_artwork
 from sawstream.background import background as _background
 from sawstream.desktop import DesktopPlayer, cover_uri, local_cover
 from sawstream.download import download
 from sawstream.engine import HeadlessMPV
 from sawstream.library import SavedMusic
 from sawstream.lyrics import active_line_at, fetch_lyrics, nudge_cached_offset
-from sawstream.music import choose_station, radio_tracks, track_from_video
+from sawstream.music import choose_station, english_feed, radio_tracks, track_from_video
 from sawstream.mirrors import (
     extract_media_in_process,
     fetch_anime_feed,
@@ -57,6 +52,7 @@ from sawstream.scraper import (
 )
 from sawstream.storage import (
     ANIME_DIR,
+    AUDIO_EXTS,
     MOVIE_DIR,
     VIDEO_DIR,
     extract_vid_id,
@@ -65,6 +61,9 @@ from sawstream.storage import (
     fmt_dur,
     is_url,
     load_favorites,
+    load_history,
+    load_queue,
+    save_queue,
     load_settings,
     make_partial_record_path,
     normalize_url,
@@ -84,156 +83,96 @@ from sawstream.visualizer import (
 
 class SawStreamApp(App):
     CSS = """
-    Screen { background: #000000; color: #e6edf3; }
-    #status-bar { background: #141418; color: #8b949e; padding: 0 2; height: 1;  }
+    Screen { background: #0e111b; color: #e0e6f5; }
+    #status-bar { background: #0e111b; color: #96a6c6; padding: 0 3; height: 1; }
+    #shortcuts { background: #1b2133; height: 1; content-align: center middle; }
     TabbedContent { height: 1fr; }
-    ContentSwitcher { background: #000000; }
-    Tab { color: #8b949e; background: #0d0d10; }
-    Tab.-active { color: #000000; background: #ff2e43; text-style: bold; }
-    Underline > .underline--bar { color: #ff2e43; }
-
-    Screen.narrow #np-thumb, Screen.narrow #min-thumb,
-    Screen.narrow #ctl-minimal, Screen.narrow #ctl-fav,
-    Screen.narrow #q-shuffle, Screen.narrow #ctl-radio { display: none; }
-    Screen.narrow #np-meta-box { margin-left: 0; padding: 0 1; }
+    ContentSwitcher, TabPane { background: #0e111b; }
+    TabPane { padding: 0 2; }
+    Tabs, #tabs-list { background: #171d2d; }
+    Tab { color: #a8b5d0; background: #171d2d; padding: 0 2; }
+    Tab.-active { color: #0e1624; background: #6ae4c5; text-style: bold; }
+    Tab:hover { color: #eef3ff; background: #303b56; }
+    Underline { color: #263048; }
+    Underline > .underline--bar { color: #6ae4c5; }
+    #welcome { height: 6; content-align: center middle; }
+    #home-search { height: 3; margin: 0 1; align-vertical: middle; }
+    #home-search Button { height: 3; min-width: 10; }
+    #home-search #home-radio { background: #68e5c6; color: #091e23; text-style: bold; }
+    #home-search #home-radio:hover { background: #a3ffe7; }
+    #home-search #home-radio:focus { background: #b8afff; }
+    #home-input { width: 1fr; background: #1c2336; border: tall #35415d; padding: 0 2; }
+    #home-input:focus { border: tall #6ae4c5; }
+    #home-input > .input--placeholder { color: #a3afc9; }
+    #tab-np.home #np-top, #tab-np.home #queue-header Button { display: none; }
+    #tab-np.playing #welcome, #tab-np.playing #home-search, #tab-np.playing #home-tip { display: none; }
+    #home-tip { color: #8c9cbf; width: auto; height: 1; }
+    #np-top { height: 9; margin: 1 1 0 1; background: #181f30; padding: 1 2; }
+    #np-thumb { width: 14; height: 7; }
+    #np-meta-box { width: 1fr; height: 7; margin-left: 3; }
+    #np-title { color: #eff3ff; text-style: bold; height: 1; }
+    #np-author { color: #70e2c6; height: 1; }
+    #np-tech { color: #a2afd0; height: 1; }
+    #timeline { height: 1; margin-top: 1; }
+    #np-progress, #np-progress Bar, #min-progress, #min-progress Bar { width: 1fr; }
+    Bar > .bar--bar { color: #69e5c7; background: #39435b; }
+    Bar > .bar--complete { color: #a69eff; }
+    #np-time { color: #bbc5e3; width: auto; margin-left: 2; }
+    #np-controls { height: 1; margin-top: 1; }
+    #np-controls Button, #queue-header Button { height: 1; min-width: 5; padding: 0 1; }
+    Screen.narrow #queue-header Button { padding: 0; }
+    Screen.narrow #home-search Button { min-width: 4; }
+    Screen.tiny #home-offline, Screen.tiny #home-favs, Screen.tiny #q-shuffle { display: none; }
+    #np-controls Button { margin: 0 1 0 0; }
+    #queue-header { height: 1; margin: 1 1; }
+    #queue-label { color: #70e2c6; text-style: bold; width: 1fr; }
+    Screen.narrow Tab { padding: 0 1; }
+    Screen.narrow TabPane { padding: 0; }
+    Screen.narrow #min-thumb, Screen.narrow #ctl-minimal { display: none; }
     Screen.narrow #min-bar { padding: 1 0; }
     Screen.narrow #min-controls Button, Screen.narrow #np-controls Button,
-    Screen.narrow #queue-header Button { padding: 0; min-width: 4; }
-    Screen.short #np-top { height: 10; margin-top: 0; }
-    Screen.short #np-thumb { display: none; }
-    Screen.short #np-meta-box { height: 10; padding: 0 1; margin-left: 0; }
-    Screen.short #np-title { height: 1; }
-    Screen.short #np-controls, Screen.short #np-progress, Screen.short #queue-header { margin-top: 0; }
-    /* Full Mode Deck */
-    #np-top { height: 13; margin: 1 1 0 1; }
-    #np-thumb { width: 28; height: 13; border: solid #ff2e43; background: #050507; padding: 0 1; }
-    #np-meta-box { width: 1fr; height: 13; border: solid #222228; background: #070709; padding: 1 2; margin-left: 1; }
-    #np-title { color: #ffffff; text-style: bold; height: 2; }
-    #np-author { color: #ff5566; height: 1; }
-    #np-tech { color: #7d8590; height: 1; }
-    #np-progress { margin-top: 1; width: 1fr; }
-    #np-time { color: #e6edf3; height: 1; }
-    #np-controls { height: 3; margin-top: 1; align: left middle; }
-    #np-controls Button { min-width: 5; padding: 0 1; margin-left: 0; margin-right: 1; }
-    #queue-header Button { min-width: 6; padding: 0 1; }
-    #queue-header { height: 3; margin: 1 1 0 1; align: left middle; }
-    #queue-label { color: #ff2e43; text-style: bold; width: 1fr; padding-top: 1; }
-
-    /* Minimal Visualizer + Spotify Dock */
-    #minimal-view { display: none; height: 1fr; background: #000000; }
+    Screen.narrow #queue-header Button, Screen.narrow #home-search Button { padding: 0 1; min-width: 4; }
+    Screen.short #np-top { margin-top: 0; }
+    Screen.tiny #welcome { height: 1; }
+    Screen.tiny #np-thumb, Screen.tiny #ctl-fav, Screen.tiny #home-tip { display: none; }
+    Screen.tiny #np-top { height: 7; padding: 0 1; }
+    Screen.tiny #np-meta-box { margin-left: 0; }
+    Screen.tiny #queue-header { margin: 0 1; }
+    #minimal-view { display: none; height: 1fr; background: #0e111b; }
     #minimal-view.active { display: block; }
     .hidden-in-minimal { display: none; }
+    #min-vis, #min-welcome { height: 1fr; width: 1fr; padding: 0 1; content-align: center middle; }
+    #min-status { height: 1; padding: 0 2; color: #a9b6d2; }
+    #min-quick-row { height: 3; padding: 0 2; align: left middle; }
+    #min-quick-row Button { height: 3; }
+    #min-bar { height: 9; background: #181f30; padding: 1 2; align: left middle; }
+    #min-thumb { width: 14; height: 7; }
+    #min-meta { width: 1fr; height: 7; margin-left: 2; }
+    #min-title { color: #eff3ff; text-style: bold; height: 1; }
+    #min-author { color: #70e2c6; height: 1; }
+    #min-progress { width: 1fr; margin-top: 1; }
+    #min-info { color: #a2afd0; height: 1; }
+    #min-controls { height: 1; margin-top: 1; }
+    #min-controls Button { min-width: 4; margin: 0 1 0 0; }
+    Screen.tiny #min-controls Button { padding: 0; }
+    Screen.tiny #min-welcome { display: none; }
 
-    #min-vis {
-        height: 1fr;
-        width: 1fr;
-        background: #000000;
-        padding: 0 1;
-    }
-    #min-status { height: 1; padding: 0 2; color: #9ba3b0; }
-    #min-quick-row {
-        height: 3;
-        background: #050508;
-        padding: 0 2;
-        align: left middle;
-    }
-    #min-quick {
-        width: 1fr;
-        height: 3;
-        background: #0c0c10;
-        border: tall #23262f;
-        color: #ffffff;
-    }
-    #min-quick:focus {
-        border: tall #ff2e43;
-    }
-    #min-bar {
-        height: 11;
-        background: #09090d;
-        border-top: solid #24262e;
-        padding: 1 2;
-        align: left middle;
-    }
-    #min-thumb {
-        width: 16;
-        height: 7;
-        background: #050507;
-        padding: 0 1;
-    }
-    #min-meta {
-        width: 1fr;
-        height: 9;
-        margin-left: 2;
-    }
-    #min-title {
-        color: #ffffff;
-        text-style: bold;
-        height: 1;
-    }
-    #min-author {
-        color: #ff5566;
-        height: 1;
-    }
-    #min-progress {
-        width: 1fr;
-        margin-top: 1;
-    }
-    #min-info {
-        color: #9ba3b0;
-        height: 1;
-    }
-    #min-controls {
-        height: 3;
-        margin-top: 1;
-        align: left middle;
-    }
-    #min-controls Button {
-        min-width: 5;
-        height: 3;
-        margin-left: 0;
-        margin-right: 1;
-        padding: 0 1;
-        background: #14141a;
-        border: tall #2b2e38;
-        color: #e6edf3;
-    }
-    #min-controls Button:hover {
-        background: #2a080d;
-        border: tall #ff2e43;
-        color: #ffffff;
-    }
-    #min-controls Button.primary {
-        background: #4a0e17;
-        border: tall #ff2e43;
-        color: #ffffff;
-        text-style: bold;
-    }
-    #min-controls Button.primary:hover {
-        background: #ff2e43;
-        color: #000000;
-    }
-    #min-controls Button.on {
-        background: #12331b;
-        border: tall #3fb950;
-        color: #56d364;
-        text-style: bold;
-    }
-
-    .toolbar { height: 3; margin: 1 1 0 1; align: left middle; }
-    .actions { height: 3; margin: 0 1 1 1; align: left middle; }
-    Input { width: 1fr; background: #0d0d10; border: tall #30363d; color: #ffffff; }
-    Input:focus { border: tall #ff2e43; }
-    Button { margin-left: 1; background: #16161a; color: #e6edf3; border: tall #30363d; min-width: 8; }
-    Button:hover { background: #2a080d; border: tall #ff2e43; color: #ffffff; }
-    Button.primary { background: #4a0e17; border: tall #ff2e43; color: #ffffff; text-style: bold; }
-    Button.primary:hover { background: #ff2e43; color: #000000; }
-    Button.on { background: #12331b; border: tall #3fb950; color: #56d364; text-style: bold; }
-    DataTable { height: 1fr; margin: 0 1; background: #050507; border: solid #222228; }
-    DataTable > .datatable--header { background: #16161a; color: #ff2e43; text-style: bold; }
-    DataTable > .datatable--cursor { background: #4a0e17; color: #ffffff; text-style: bold; }
-    LoadingIndicator { height: 1; color: #ff2e43; display: none; }
+    .toolbar Button { height: 3; }
+    .toolbar { height: 3; margin: 1 1; align: left middle; }
+    .actions { height: 2; margin: 1 1; align: left middle; overflow-x: auto; }
+    Input { width: 1fr; background: #1b2235; border: tall #37425c; color: #f3f5ff; }
+    Input:focus { border: tall #67e4c6; }
+    Button { margin-left: 1; background: #28314b; color: #dce5ff; border: none; min-width: 7; padding: 0 1; height: 1; text-style: none; }
+    Button.on { background: #174139; color: #80e8cc; }
+    Button.primary { background: #6ae4c5; color: #0e1624; text-style: bold; }
+    Button:hover, Button:focus { background: #abacff; color: #0d1426; text-style: bold; }
+    DataTable { height: 1fr; margin: 0 1; background: #101521; border: none; color: #d9e2f5; }
+    DataTable > .datatable--header { background: #1c2437; color: #a2b2d1; text-style: bold; }
+    DataTable > .datatable--cursor { background: #273755; color: #f6f8ff; text-style: bold; }
+    DataTable > .datatable--hover { background: #222e48; }
+    DataTable > .datatable--odd-row { background: #141a29; }
+    LoadingIndicator { height: 1; color: #6ae4c5; display: none; }
     LoadingIndicator.active { display: block; }
-    Footer { background: #141418; color: #8b949e; }
     """
 
     BINDINGS = [
@@ -299,6 +238,7 @@ class SawStreamApp(App):
         self.minimal_mode = start_minimal
         self.initial_target = initial_target
         self.start_radio = start_radio
+        self._visualizer_enabled = False
         self._play_token = 0
         self._play_lock = threading.Lock()
         self._pending_first_frame = False
@@ -322,6 +262,8 @@ class SawStreamApp(App):
 
         self.queue: list[dict] = []
         self.queue_idx: int = -1
+        self._home_tracks = []
+        self._table_width = 0
         self.is_loading_track = False
         self.is_playing_audio = False
         self._vis_idle_drawn = False
@@ -372,19 +314,25 @@ class SawStreamApp(App):
 
     def compose(self) -> ComposeResult:
         # --- FULL MODE CHROME ---
-        yield Static(f"SAWSTREAM v{__version__}   / Search    ? Help    F1 Playing    v Compact    a Radio", id="status-bar", markup=False)
         yield LoadingIndicator(id="loader")
 
         with TabbedContent(id="tabs"):
-            with TabPane("1: DECK", id="tab-np"):
+            with TabPane("1 Deck", id="tab-np", classes="home"):
+                yield Static(id="welcome")
+                with Horizontal(id="home-search"):
+                    yield Input(placeholder="Search or paste a link…", id="home-input")
+                    yield Button("▶  Radio", id="home-radio")
+                    yield Button("♥  Favorites", id="home-favs")
+                    yield Button("↓  Offline", id="home-offline")
                 with Horizontal(id="np-top"):
-                    yield Static(idle_artwork(), id="np-thumb", markup=False)
+                    yield Static(mini_idle_artwork(), id="np-thumb", markup=False)
                     with Vertical(id="np-meta-box"):
-                        yield Static("Nothing Playing", id="np-title", markup=False)
+                        yield Static("Ready to play", id="np-title", markup=False)
                         yield Static("Author: --", id="np-author", markup=False)
                         yield Static("IDLE  |  Queue: 0 / 0  |  Vol: 100%", id="np-tech", markup=False)
-                        yield ProgressBar(total=100, show_eta=False, show_percentage=True, id="np-progress")
-                        yield Static("0:00 / 0:00", id="np-time", markup=False)
+                        with Horizontal(id="timeline"):
+                            yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="np-progress")
+                            yield Static("0:00 / 0:00", id="np-time", markup=False)
                         with Horizontal(id="np-controls"):
                             yield Button("PREV", id="ctl-prev")
                             yield Button("PLAY", id="ctl-pause", classes="primary")
@@ -394,15 +342,16 @@ class SawStreamApp(App):
                             yield Button(self._lbl("auto_save_music", "SAVE"), id="ctl-save-music", classes="on" if self.settings["auto_save_music"] else "")
                 with Horizontal(id="queue-header"):
                     yield Static("Queue", id="queue-label", markup=False)
-                    yield Button("MY RADIO", id="ctl-radio", classes="primary")
+                    yield Static("↑ ↓  Browse", id="home-tip")
+                    yield Button("Radio", id="ctl-radio", classes="primary")
                     yield Button("SHUFFLE", id="q-shuffle")
                     yield Button("FAVORITES", id="q-favs")
                     yield Button("FAV", id="ctl-fav")
                     yield Button("REMOVE", id="q-del")
                     yield Button("CLEAR", id="q-clear")
-                yield DataTable(id="queue-table", cursor_type="row")
+                yield DataTable(id="queue-table", cursor_type="row", zebra_stripes=True)
 
-            with TabPane("2: YOUTUBE", id="tab-yt"):
+            with TabPane("2 YouTube", id="tab-yt"):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Search YouTube OR paste any Video / Playlist URL...", id="yt-input")
                     yield Button("SEARCH / LOAD", id="yt-search", classes="primary")
@@ -414,7 +363,7 @@ class SawStreamApp(App):
                     yield Button(self._lbl("auto_save_video", "SAVE VID"), id="ctl-save-video", classes="on" if self.settings["auto_save_video"] else "")
                     yield Button("DOWNLOAD MP4", id="yt-dl")
 
-            with TabPane("3: MUSIC", id="tab-music"):
+            with TabPane("3 Music", id="tab-music"):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Search song/artist OR paste YouTube / Spotify URL...", id="music-input")
                     yield Button("SEARCH / PLAY", id="music-search", classes="primary")
@@ -427,7 +376,7 @@ class SawStreamApp(App):
                     yield Button("PLAY ALL OFFLINE", id="music-offline")
                     yield Button("DOWNLOAD MP3", id="music-dl")
 
-            with TabPane("4: ANIME", id="tab-anime"):
+            with TabPane("4 Anime", id="tab-anime"):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Search Anime (AniList + MyAnimeList + Kitsu)...", id="anime-input")
                     yield Button("SEARCH", id="anime-search", classes="primary")
@@ -439,7 +388,7 @@ class SawStreamApp(App):
                     yield Button("WHERE TO WATCH", id="anime-where")
                     yield Button(self._lbl("auto_save_anime", "SAVE ANIME"), id="ctl-save-anime", classes="on" if self.settings["auto_save_anime"] else "")
 
-            with TabPane("5: MOVIES", id="tab-movies"):
+            with TabPane("5 Movies", id="tab-movies"):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Search Movies or TV Series (IMDb + YTS + TVMaze)...", id="movie-input")
                     yield Button("SEARCH", id="movie-search", classes="primary")
@@ -450,7 +399,7 @@ class SawStreamApp(App):
                     yield Button("WHERE TO WATCH", id="movie-where")
                     yield Button(self._lbl("auto_save_movies", "SAVE MOVIE"), id="ctl-save-movies", classes="on" if self.settings["auto_save_movies"] else "")
 
-            with TabPane("6: OFFLINE", id="tab-offline"):
+            with TabPane("6 Offline", id="tab-offline"):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Filter local offline library...", id="offline-filter")
                     yield Button("RESCAN", id="offline-rescan", classes="primary")
@@ -460,7 +409,7 @@ class SawStreamApp(App):
                     yield Button("PLAY SELECTED", id="offline-play", classes="primary")
                     yield Button("TRASH…", id="offline-delete")
 
-            with TabPane("7: SCRAPER", id="tab-scraper"):
+            with TabPane("7 Scraper", id="tab-scraper"):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Paste @handle, Channel URL, or Playlist URL...", id="scrape-input")
                     yield Button("PUBLIC PLAYLISTS", id="scrape-pl", classes="primary")
@@ -478,30 +427,32 @@ class SawStreamApp(App):
                     yield Button("MKV", id="scrape-mkv")
                 yield DataTable(id="scrape-table", cursor_type="row")
 
-            with TabPane("8: MIRRORS", id="tab-mirrors"):
+            with TabPane("8 Mirrors", id="tab-mirrors"):
                 with Horizontal(classes="toolbar"):
                     yield Button("PING ALL MIRRORS", id="mirror-check", classes="primary")
                 yield DataTable(id="mirror-table", cursor_type="row")
 
-        yield Footer()
+        yield Static("", id="status-bar", markup=False)
+        yield Static(id="shortcuts")
 
         # --- MINIMAL VISUALIZER + SPOTIFY-STYLE PLAYER DOCK ---
         with Vertical(id="minimal-view"):
+            yield Static(id="min-welcome")
             yield Static("", id="min-vis", markup=False)
             yield Static("Ready", id="min-status", markup=False)
             with Horizontal(id="min-quick-row"):
                 yield Input(
-                    placeholder="Paste YouTube / Playlist / Spotify link or song name + Enter (or drop link directly here)...",
+                    placeholder="Search music, paste a playlist or drop a file…",
                     id="min-quick",
                 )
                 yield Button("MY RADIO", id="m-radio", classes="primary")
             with Horizontal(id="min-bar"):
                 yield Static(mini_idle_artwork(), id="min-thumb", markup=False)
                 with Vertical(id="min-meta"):
-                    yield Static("Nothing Playing", id="min-title", markup=False)
-                    yield Static("Paste any playlist/song link or drop it straight onto the screen", id="min-author", markup=False)
+                    yield Static("Ready to play", id="min-title", markup=False)
+                    yield Static("Search above or start Radio", id="min-author", markup=False)
                     yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="min-progress")
-                    yield Static("0:00 / 0:00   ·   IDLE   ·   [b] Visualizer   [/] Link   [v] Full", id="min-info", markup=False)
+                    yield Static("b  Visualizer    /  Search    v  Full deck", id="min-info", markup=False)
                     with Horizontal(id="min-controls"):
                         yield Button("|<", id="m-prev")
                         yield Button("PLAY", id="m-pause", classes="primary")
@@ -514,6 +465,44 @@ class SawStreamApp(App):
     def on_resize(self, event: events.Resize) -> None:
         self.screen.set_class(event.size.width < 90, "narrow")
         self.screen.set_class(event.size.height < 30, "short")
+        self.screen.set_class(event.size.height < 20 or event.size.width < 68, "tiny")
+        if self.query("#min-welcome"):
+            self._layout_deck(event.size)
+
+    def _layout_deck(self, size):
+        width = size.width
+        logo = banner(50 if size.height < 20 else width - 6)
+        self.query_one("#welcome", Static).update(logo)
+        self.query_one("#min-welcome", Static).update(logo)
+        self.query_one("#min-welcome").display = not self._visualizer_enabled and size.height >= 19
+        self.query_one("#shortcuts", Static).update(hints(width, bool(self.queue)))
+        if self._table_width != width:
+            self._table_width = width
+            self.refresh_queue_table()
+            self._layout_lists(width)
+
+    def _layout_lists(self, width):
+        layouts = {
+            "yt": (("Title", 55), ("Channel", 31), ("Time", 14)),
+            "music": (("Track", 55), ("Artist", 31), ("Time", 14)),
+            "anime": (("Title", 50), ("Episodes", 14), ("Score", 12), ("Status", 24)),
+            "movie": (("Title", 48), ("Year", 12), ("Rating", 14), ("Genre", 26)),
+            "offline": (("Type", 15), ("Title", 67), ("Size", 18)),
+            "scrape": (("Section", 16), ("Playlist", 24), ("Title", 46), ("Time", 14)),
+            "mirror": (("Service", 22), ("Endpoint", 42), ("Status", 19), ("Latency", 17)),
+        }
+        for name, layout in layouts.items():
+            table = self.query_one(f"#{name}-table", DataTable)
+            rows = [table.get_row_at(i) for i in range(table.row_count)]
+            selected = table.cursor_row
+            available = width - (4 if width < 90 else 8) - 2 * len(layout)
+            table.clear(columns=True)
+            table.zebra_stripes = True
+            for label, percent in layout:
+                table.add_column(label, width=max(5, available * percent // 100))
+            table.add_rows(rows)
+            if rows:
+                table.move_cursor(row=selected)
 
     def action_shortcuts(self):
         self.push_screen(Dialog("SawStream   /   Keyboard shortcuts", HELP))
@@ -556,18 +545,10 @@ class SawStreamApp(App):
 
     def on_mount(self) -> None:
         self.run_worker(self.desktop.connect())
-        self.query_one("#queue-table", DataTable).add_columns("#", "TRACK TITLE", "AUTHOR", "DURATION")
-        self.query_one("#yt-table", DataTable).add_columns("TITLE", "CHANNEL", "DURATION")
-        self.query_one("#music-table", DataTable).add_columns("TRACK", "ARTIST", "DURATION")
-        self.query_one("#anime-table", DataTable).add_columns("ANIME TITLE", "EPS", "SCORE", "STATUS")
-        self.query_one("#movie-table", DataTable).add_columns("TITLE", "YEAR", "RATING", "GENRE")
-        self.query_one("#offline-table", DataTable).add_columns("TYPE", "TITLE", "SIZE")
-        self.query_one("#scrape-table", DataTable).add_columns("SECTION", "PLAYLIST", "TITLE", "DURATION")
-        self.query_one("#mirror-table", DataTable).add_columns("SERVICE", "MIRROR ENDPOINT", "STATUS", "LATENCY")
-
+        self._layout_deck(self.size)
+        self.query_one("#queue-table").focus()
         self.set_interval(0.25, self.poll_player)
         self._visualizer_timer = self.set_interval(0.067, self.tick_visualizer, pause=True)
-        self._visualizer_enabled = False
         if self.minimal_mode:
             self._apply_minimal_mode(True)
         if self.start_radio:
@@ -603,11 +584,9 @@ class SawStreamApp(App):
     # --- MINIMAL MODE & VISUALIZER CONTROLS ---
     def _apply_minimal_mode(self, enabled: bool) -> None:
         self.minimal_mode = enabled
-        for cid in ("#status-bar", "#loader", "#tabs"):
+        for cid in ("#status-bar", "#loader", "#tabs", "#shortcuts"):
             w = self.query_one(cid)
             w.add_class("hidden-in-minimal") if enabled else w.remove_class("hidden-in-minimal")
-        footer = self.query_one(Footer)
-        footer.add_class("hidden-in-minimal") if enabled else footer.remove_class("hidden-in-minimal")
 
         mv = self.query_one("#minimal-view")
         if enabled:
@@ -628,6 +607,7 @@ class SawStreamApp(App):
     def _refresh_visualizer(self) -> None:
         panel = self.query_one("#min-vis", Static)
         panel.display = self._visualizer_enabled
+        self.query_one("#min-welcome").display = not self._visualizer_enabled and self.size.height >= 19
         if self.minimal_mode and self._visualizer_enabled:
             self.vis.start()
             self._visualizer_timer.resume()
@@ -677,6 +657,8 @@ class SawStreamApp(App):
             return
         if self.minimal_mode:
             self.query_one("#min-quick", Input).focus()
+        elif not self.queue and self.query_one("#tabs", TabbedContent).active == "tab-np":
+            self.query_one("#home-input", Input).focus()
         else:
             self.action_switch_tab("tab-music")
             self.query_one("#music-input", Input).focus()
@@ -729,14 +711,35 @@ class SawStreamApp(App):
 
     def refresh_queue_table(self) -> None:
         t = self.query_one("#queue-table", DataTable)
-        self.query_one("#queue-label", Static).update(f"Queue  {self.queue_idx + 1}/{len(self.queue)}" if self.queue else "Queue")
-        t.clear()
-        t.add_rows(
-            (f"> {i + 1}" if i == self.queue_idx else f"  {i + 1}", Text(item["title"][:56]),
-             Text(item["author"][:24]), fmt_dur(item.get("duration", 0)))
-            for i, item in enumerate(self.queue)
-        )
-        t.move_cursor(row=max(0, self.queue_idx))
+        home = not self.queue
+        pane = self.query_one("#tab-np")
+        pane.set_class(home, "home")
+        pane.set_class(not home, "playing")
+        if home:
+            recent = [r for r in load_history() if r.get("title") and
+                      (r.get("webpage_url") or r.get("local_path"))][:30]
+            self._home_tracks = recent
+            label = "Recently played"
+            if len(recent) < 8:
+                known = {row.get("id") for row in recent}
+                self._home_tracks = recent + [row for row in english_feed() if row["id"] not in known]
+                label = "Recent and featured" if recent else "Featured tracks"
+        else:
+            label = f"Queue  {self.queue_idx + 1}/{len(self.queue)}"
+        self.query_one("#queue-label", Static).update(label)
+        self.query_one("#shortcuts", Static).update(hints(self._table_width, not home))
+        rows = self._home_tracks if home else self.queue
+        index = t.cursor_row if home else max(0, self.queue_idx)
+        t.clear(columns=True)
+        # Reserve space for cell padding, the pane margins and a scrollbar.
+        available = max(16, self._table_width - (2 if self._table_width < 90 else 6) - 22)
+        artist = available // 3
+        for name, width in (("#", 4), ("Track", available - artist), ("Artist", artist),
+                            ("Source" if home else "Time", 8)):
+            t.add_column(name, width=width)
+        t.add_rows(track_cells(row, i, not home and i == self.queue_idx, home)
+                   for i, row in enumerate(rows))
+        t.move_cursor(row=min(index, len(rows) - 1))
 
     def refresh_offline_table(self, needle: str = "") -> None:
         all_items = self._offline_items
@@ -1029,7 +1032,7 @@ class SawStreamApp(App):
             self.yt_rows = rows
         table = self.query_one("#music-table" if music else "#yt-table", DataTable)
         table.clear()
-        table.add_rows((Text(title[:60]), Text(artist[:24]), duration) for title, artist, duration, _ in rows)
+        table.add_rows((Text(title), Text(artist), "—" if duration == "0:00" else duration) for title, artist, duration, _ in rows)
 
     @work(group="anime", exclusive=True)
     async def load_anime(self, query: str):
@@ -1116,6 +1119,12 @@ class SawStreamApp(App):
         self.queue_idx = idx
         self._radio_waiting = False
         self.is_loading_track = True
+        self.query_one("#np-thumb", Static).update(mini_idle_artwork())
+        self.query_one("#min-thumb", Static).update(mini_idle_artwork())
+        self.query_one("#np-author", Static).update(self.queue[idx].get("author", ""))
+        self.query_one("#np-tech", Static).update("Loading…")
+        self.query_one("#np-time", Static).update("0:00 / —")
+        self.query_one("#np-progress", ProgressBar).update(total=100, progress=0)
         self._active_track = None
         self._pending_first_frame = False
         self._last_min_lyric = None
@@ -1126,6 +1135,7 @@ class SawStreamApp(App):
         self.set_status(f"Loading {track['title']}…")
         self.query_one("#np-title", Static).update(track["title"])
         self.query_one("#min-title", Static).update(track["title"])
+        self.query_one("#min-author", Static).update(track.get("author", ""))
         self.refresh_queue_table()
         self._load_track(self._play_token, track, self.settings.get("auto_save_music"))
 
@@ -1194,7 +1204,7 @@ class SawStreamApp(App):
         self.current_source_tag = source
         self.query_one("#np-title", Static).update(track["title"])
         self.query_one("#np-author", Static).update(track["author"])
-        self.query_one("#np-thumb", Static).update(idle_artwork())
+        self.query_one("#np-thumb", Static).update(mini_idle_artwork())
         self.query_one("#min-title", Static).update(track["title"])
         self.query_one("#min-author", Static).update(track["author"])
         self.query_one("#min-thumb", Static).update(mini_idle_artwork())
@@ -1210,18 +1220,21 @@ class SawStreamApp(App):
             if token == self._play_token and art:
                 track["art_path"] = art
         url = "" if track.get("local_path") else track.get("thumbnail", "")
-        cover, compact = await _background(render_covers, url, track.get("offline_id") or track.get("id", ""))
+        _, compact = await _background(
+            render_covers, url, track.get("offline_id") or track.get("id", ""),
+            track.get("art_path") if track.get("local_path") else None,
+        )
         if token == self._play_token and not track.get("local_path") and not track.get("art_path"):
             from urllib.parse import unquote, urlsplit
 
             art = cover_uri(track)
             if art.startswith("file:"):
                 track["art_path"] = unquote(urlsplit(art).path)
-        self._show_cover(token, cover, compact)
+        self._show_cover(token, compact)
 
-    def _show_cover(self, token: int, cover: Text, compact: Text) -> None:
+    def _show_cover(self, token: int, compact: Text) -> None:
         if token == self._play_token:
-            self.query_one("#np-thumb", Static).update(cover)
+            self.query_one("#np-thumb", Static).update(compact)
             self.query_one("#min-thumb", Static).update(compact)
 
     @work(group="lyrics", exclusive=True)
@@ -1597,6 +1610,21 @@ class SawStreamApp(App):
             self.set_status(f"[OFFLINE {item['kind']}] {item['title'][:50]}")
 
     # --- INPUTS ---
+    @on(Input.Submitted, "#home-input")
+    def on_home_submit(self, event: Input.Submitted):
+        value = event.value.strip()
+        if not value:
+            return
+        self.set_focus(None)
+        event.input.value = ""
+        if is_url(value) or value.startswith(("/", "~", "file:", "./")) or Path(value).suffix.lower() in AUDIO_EXTS:
+            self.load_and_play_url(value)
+        else:
+            self.query_one("#music-input", Input).value = value
+            self.action_switch_tab("tab-music")
+            self.load_music(value)
+            self.query_one("#music-table").focus()
+
     @on(Input.Submitted, "#min-quick")
     def on_min_quick_submit(self, event: Input.Submitted):
         val = event.value.strip()
@@ -1641,7 +1669,9 @@ class SawStreamApp(App):
         if self.minimal_mode:
             self.set_focus(None)
 
-        if bid in ("ctl-radio", "m-radio", "music-radio"):
+        if bid == "home-offline":
+            self.action_switch_tab("tab-offline")
+        elif bid in ("home-radio", "ctl-radio", "m-radio", "music-radio"):
             self.action_radio()
         elif bid in ("ctl-pause", "m-pause"):
             self.action_toggle_pause()
@@ -1671,7 +1701,7 @@ class SawStreamApp(App):
             self.action_toggle_save("auto_save_anime")
         elif bid == "ctl-save-movies":
             self.action_toggle_save("auto_save_movies")
-        elif bid == "q-favs":
+        elif bid in ("q-favs", "home-favs"):
             favs = load_favorites()
             if favs:
                 self.replace_queue(favs)
@@ -1698,17 +1728,20 @@ class SawStreamApp(App):
             self._play_token += 1
             self.mpv.stop()
             self._finalize_track(self._play_token - 1)
+            self.set_status("")
+            self.query_one("#min-progress", ProgressBar).update(total=100, progress=0)
             self.queue = []
             self.queue_idx = -1
             self.is_loading_track = False
             self.is_playing_audio = False
             self.refresh_queue_table()
-            self.query_one("#np-thumb", Static).update(idle_artwork())
-            self.query_one("#np-title", Static).update("Nothing Playing")
+            self.query_one("#np-thumb", Static).update(mini_idle_artwork())
+            self.query_one("#queue-table").focus()
+            self.query_one("#np-title", Static).update("Ready to play")
             self.query_one("#np-author", Static).update("Author: --")
             self.query_one("#min-thumb", Static).update(mini_idle_artwork())
-            self.query_one("#min-title", Static).update("Nothing Playing")
-            self.query_one("#min-author", Static).update("Paste any playlist/song link or drop it straight onto the screen")
+            self.query_one("#min-title", Static).update("Ready to play")
+            self.query_one("#min-author", Static).update("Search above or start Radio")
             self.query_one("#min-info", Static).update("0:00 / 0:00   ·   IDLE")
         elif bid == "yt-search":
             self.load_yt(self.query_one("#yt-input", Input).value.strip())
@@ -1822,7 +1855,9 @@ class SawStreamApp(App):
     @on(DataTable.RowSelected)
     def on_row_selected(self, event: DataTable.RowSelected):
         tid, idx = event.data_table.id, event.cursor_row
-        if tid == "queue-table" and idx < len(self.queue):
+        if tid == "queue-table" and not self.queue and 0 <= idx < len(self._home_tracks):
+            self.replace_queue([self._home_tracks[idx].copy()])
+        elif tid == "queue-table" and idx < len(self.queue):
             self.play_queue_index(idx)
         elif tid == "yt-table" and idx < len(self.yt_rows):
             title, _, _, url = self.yt_rows[idx]

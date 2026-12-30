@@ -1,6 +1,7 @@
 import io
 import re
 import urllib.request
+from pathlib import Path
 from PIL import Image, ImageEnhance
 from rich.style import Style
 from rich.text import Text
@@ -16,16 +17,9 @@ def idle_artwork() -> Text:
 
 
 def mini_idle_artwork() -> Text:
-    art = (
-        "┌────────────┐\n"
-        "│            │\n"
-        "│     ♫      │\n"
-        "│  SAWSTREAM │\n"
-        "│    IDLE    │\n"
-        "│            │\n"
-        "└────────────┘"
-    )
-    return Text(art, style="bold #ff2e43")
+    lines = ("              ", "    ▄████▄    ", "   ██▀  ▀██   ",
+             "   ██ ▐▌ ██   ", "   ██▄  ▄██   ", "    ▀████▀    ", "              ")
+    return Text("\n".join(lines), style="#7ce3d0 on #29324b")
 
 
 def _load_thumb_bytes(url: str, vid_id: str = "") -> bytes | None:
@@ -78,9 +72,18 @@ def _img_to_halfblocks(img: Image.Image, cols: int, rows: int) -> Text:
     return out
 
 
-def render_covers(url: str, vid_id: str = "") -> tuple[Text, Text]:
+def render_covers(url: str, vid_id: str = "", local_art: str | None = None) -> tuple[Text, Text]:
     """Build both cover sizes after a single download and decode."""
-    raw = _load_thumb_bytes(url, vid_id)
+    raw = None
+    if local_art:
+        try:
+            with Path(local_art).open("rb") as file:
+                raw = file.read(MAX_THUMBNAIL_SIZE + 1)
+                if len(raw) > MAX_THUMBNAIL_SIZE:
+                    raw = None
+        except OSError:
+            pass
+    raw = raw or _load_thumb_bytes(url, vid_id)
     if raw:
         try:
             img = Image.open(io.BytesIO(raw)).convert("RGB")
