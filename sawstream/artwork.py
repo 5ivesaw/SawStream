@@ -2,7 +2,7 @@ import io
 import re
 import urllib.request
 from pathlib import Path
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageOps
 from rich.style import Style
 from rich.text import Text
 
@@ -13,13 +13,45 @@ MAX_THUMBNAIL_SIZE = 2 * 1024 * 1024
 
 
 def idle_artwork() -> Text:
-    return Text("\n\n\n          ♫\n\n       SawStream", style="bold #ff2e43")
+    """A 22 × 18 pixel sunset sleeve for tracks without embedded artwork."""
+    palette = {
+        ".": "#161529", ":": "#39274b", "-": "#74385a", "+": "#b44761",
+        "o": "#ed674f", "x": "#ffac58", "@": "#ffe190", "*": "#fff5cd",
+        "w": "#38716e", "g": "#183739", "k": "#0a191f",
+    }
+    sky = (
+        "......................",
+        "....@.....::......x...",
+        "::.....:::::::::::::::",
+        ":::::::-:---:::---::::",
+        "--::---@@@@@@---------",
+        "------@******@-----::-",
+        "+++++@********@+++++++",
+        "-++++@@@@@@@@@@+++---+",
+        "gg+oooxxxxxxxxoooogggo",
+        "gggggo@@@@@@@@oogggggg",
+        "kkgggggo@@@@oogggggkkk",
+        "kkkkggggoxxxoggggkkkkk",
+        "kkkkkkwww@@@wwwwkkkkkk",
+        "gggwwwww@xx@@wwwwwwggg",
+        "kgwwwggwwoxxwwwggwwgkk",
+        "kkgggwwwxx@oxwwwwwggkk",
+        "kkkkgggwwwxxwwwgggkkkk",
+        "kkkkkkkkggwwwggkkkkkkk",
+    )
+    out = Text(no_wrap=True)
+    for y in range(0, len(sky), 2):
+        if y:
+            out.append("\n")
+        for top, bottom in zip(sky[y], sky[y + 1]):
+            out.append("▀", f"{palette[top]} on {palette[bottom]}")
+    return out
 
 
 def mini_idle_artwork() -> Text:
-    lines = ("              ", "    ▄████▄    ", "   ██▀  ▀██   ",
-             "   ██ ▐▌ ██   ", "   ██▄  ▄██   ", "    ▀████▀    ", "              ")
-    return Text("\n".join(lines), style="#7ce3d0 on #29324b")
+    lines = ("    ▄████▄    ", "  ▄██▀▀▀▀██▄  ", " ██▀ ▄██▄ ▀██ ",
+             " ██ ▐█  █▌ ██ ", " ██▄ ▀██▀ ▄██ ", "  ▀██▄▄▄▄██▀  ", "    ▀████▀    ")
+    return Text("\n".join(lines), style="#d0f64b on #152a28")
 
 
 def _load_thumb_bytes(url: str, vid_id: str = "") -> bytes | None:
@@ -93,7 +125,7 @@ def render_covers(url: str, vid_id: str = "", local_art: str | None = None) -> t
             side = min(width, height)
             left, top = (width - side) // 2, (height - side) // 2
             square = img.crop((left, top, left + side, top + side))
-            return _img_to_halfblocks(img, 24, 11), _img_to_halfblocks(square, 14, 7)
+            return _img_to_halfblocks(ImageOps.fit(img, (44, 36)), 22, 9), _img_to_halfblocks(square, 14, 7)
         except (ValueError, OSError):
             pass
     return idle_artwork(), mini_idle_artwork()

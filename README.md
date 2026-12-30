@@ -1,33 +1,26 @@
-<div align="center">
+# SawStream
 
-```text
- ███████╗ █████╗ ██╗    ██╗███████╗████████╗██████╗ ███████╗ █████╗ ███╗   ███╗
- ██╔════╝██╔══██╗██║    ██║██╔════╝╚══██╔══╝██╔══██╗██╔════╝██╔══██╗████╗ ████║
- ███████╗███████║██║ █╗ ██║███████╗   ██║   ██████╔╝█████╗  ███████║██╔████╔██║
- ╚════██║██╔══██║██║███╗██║╚════██║   ██║   ██╔══██╗██╔══╝  ██╔══██║██║╚██╔╝██║
- ███████║██║  ██║╚███╔███╔╝███████║   ██║   ██║  ██║███████╗██║  ██║██║ ╚═╝ ██║
- ╚══════╝╚═╝  ╚═╝ ╚══╝╚══╝ ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝
-```
+An offline-first terminal player for music, video, radio and your local media library.
 
-**An offline-first, multi-mirror terminal media hub for YouTube, Music, Spotify links, Anime, and Movies/TV.**
+![SawStream home screen with the keyboard shortcuts and track list](docs/deck.png)
 
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10+-ff2e43?style=flat-square&logo=python&logoColor=white)](https://python.org)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10+-d0f64b?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![Textual TUI](https://img.shields.io/badge/UI-Textual_TUI-16161a?style=flat-square)](https://textual.textualize.io)
-[![License: MIT](https://img.shields.io/badge/License-GPL--3.0--or--later-3fb950?style=flat-square)](LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-3fb950?style=flat-square)](LICENSE)
 
-</div>
+## Using the deck
 
----
+Select a track with the arrow keys. **Enter** plays one track. **Shift+Enter** queues the home list and starts at your selection. Press **/** to search or paste a link. The quick access panel opens radio, favorites, offline files and the last queue you saved.
 
-## Why SawStream?
+![Playback view in Kitty with sample track metadata and the built-in sunset cover](docs/player.png)
 
-Most CLI media wrappers hijack your terminal, dump raw `mpv` / PipeWire log spam, break whenever one scraper dies, and re-download the same song every time you replay it.
+Click the progress bar to seek, or adjust the volume in the mixer. The playback strip stays available while you browse other tabs. **F1** returns to the current track. Use **v** for the compact player and **?** for shortcuts.
 
-![SawStream home deck at 124 columns](docs/deck.png)
+The full layout works best at 114 columns or wider. In narrower terminals the artwork, mixer and controls adapt to the available space. Use a font with Unicode block and braille glyphs. The map uses [Natural Earth land data](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/) and renders locally. Its points are decorative. Live service checks are in **8 Mirrors**.
 
-The deck opens on recent plays and featured tracks. Use the arrow keys and Enter to play a row, or press `/` to search or paste a link. Radio, Favorites and Offline are one click away. When playback starts the deck switches to artwork, playback controls and the queue. Clear the queue to return home.
+The layout draws on the keyboard navigation in [spotify-player](https://github.com/aome510/spotify-player) and the album art and pane layouts in [rmpc](https://github.com/mierak/rmpc).
 
-The layout draws on [Snacks.nvim’s dashboard](https://github.com/folke/snacks.nvim/blob/main/docs/dashboard.md) and the keyboard-driven [spotify-player](https://github.com/aome510/spotify-player).
+## Features
 
 - **Headless `mpv`** — The deck uses one persistent IPC connection for playback events and controls. Cover art loads independently, and the deck prepares the next stream during playback.
 - **Offline-First + Atomic Auto-Save** — Streams directly via `mpv` `stream-record` into a staging cache and atomically moves finished tracks into `~/Music` (so skipping a song early never leaves corrupt half-files behind). Replaying any saved track skips the network completely.
@@ -44,6 +37,8 @@ The layout draws on [Snacks.nvim’s dashboard](https://github.com/folke/snacks.
 SawStream/
 ├── sawstream/
 │   ├── app.py        # Textual TUI, live equalizer, keybindings & deck controls
+│   ├── deck.py       # Wordmark, world map, timeline and volume controls
+│   ├── player.tcss   # Responsive layouts, colors and focus states
 │   ├── engine.py     # Persistent mpv IPC, media events, and atomic recording
 │   ├── mirrors.py    # Search, media catalogs, and mirror health checks
 │   ├── artwork.py    # In-memory Pillow 24-bit Truecolor half-block (▀) renderer + disk cache
@@ -86,7 +81,7 @@ Lite mode shuffles radio and shows a compact now-playing panel in an interactive
 
 Press `s` or use **Save** in the deck or compact view to change the saved preference. Start a session with `--save` or `--no-save` to override it. Turning saving on applies to the next stream. Turning it off discards the current partial recording. Finished recordings go to `~/Music`.
 
-Compact mode keeps the visualizer off initially. Click **VIS** to toggle it or press `b` to change styles.
+Compact mode keeps the visualizer off initially. Click **Visuals** to toggle it or press `b` to change styles.
 
 MP3 downloads go to `~/Music`. MP4 downloads go to `~/Downloads`.
 
@@ -98,6 +93,8 @@ MP3 downloads go to `~/Music`. MP4 downloads go to `~/Downloads`.
 | :--- | :--- |
 | `1` – `8` | Switch tabs (Deck, YouTube, Music, Anime, Movies, Offline, Scraper, Mirrors) |
 | `?` / `F1` | Show shortcuts / jump to current track |
+| `/` / `Esc` | Focus the current search or filter / return to the results |
+| `Enter` / `Shift+Enter` | Play the selected home track / queue the list from here |
 | `Shift+Up/Down` | Reorder the focused queue |
 | `Ctrl+S` / `Ctrl+O` | Save queue / restore and play from the saved track |
 | `a` | Start My Radio |
@@ -109,7 +106,7 @@ MP3 downloads go to `~/Music`. MP4 downloads go to `~/Downloads`.
 | `m` | Mute / Unmute |
 | `r` | Cycle Repeat (`OFF` → `ALL` → `ONE`) |
 | `z` | Shuffle queue |
-| `f` | Toggle Favorite on current track |
+| `f` | Open favorites from home or toggle the current track as a favorite |
 | `s` | Toggle Auto-Save Music (`~/Music`) |
 | `q` | Quit SawStream cleanly |
 

@@ -14,6 +14,7 @@ from send2trash import send2trash
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.coordinate import Coordinate
 from textual.worker import get_current_worker
 from rich.text import Text
 from textual.widgets import (
@@ -21,15 +22,14 @@ from textual.widgets import (
     DataTable,
     Input,
     LoadingIndicator,
-    ProgressBar,
     Static,
     TabbedContent,
     TabPane,
 )
 
-from sawstream.deck import banner, hints, track_cells
+from sawstream.deck import Meter, banner, hints, track_cells, world
 from sawstream.dialogs import Dialog, HELP
-from sawstream.artwork import mini_idle_artwork
+from sawstream.artwork import idle_artwork, mini_idle_artwork
 from sawstream.background import background as _background
 from sawstream.desktop import DesktopPlayer, cover_uri, local_cover
 from sawstream.download import download
@@ -82,102 +82,12 @@ from sawstream.visualizer import (
 )
 
 class SawStreamApp(App):
-    CSS = """
-    Screen { background: #0e111b; color: #e0e6f5; }
-    #status-bar { background: #0e111b; color: #96a6c6; padding: 0 3; height: 1; }
-    #shortcuts { background: #1b2133; height: 1; content-align: center middle; }
-    TabbedContent { height: 1fr; }
-    ContentSwitcher, TabPane { background: #0e111b; }
-    TabPane { padding: 0 2; }
-    Tabs, #tabs-list { background: #171d2d; }
-    Tab { color: #a8b5d0; background: #171d2d; padding: 0 2; }
-    Tab.-active { color: #0e1624; background: #6ae4c5; text-style: bold; }
-    Tab:hover { color: #eef3ff; background: #303b56; }
-    Underline { color: #263048; }
-    Underline > .underline--bar { color: #6ae4c5; }
-    #welcome { height: 6; content-align: center middle; }
-    #home-search { height: 3; margin: 0 1; align-vertical: middle; }
-    #home-search Button { height: 3; min-width: 10; }
-    #home-search #home-radio { background: #68e5c6; color: #091e23; text-style: bold; }
-    #home-search #home-radio:hover { background: #a3ffe7; }
-    #home-search #home-radio:focus { background: #b8afff; }
-    #home-input { width: 1fr; background: #1c2336; border: tall #35415d; padding: 0 2; }
-    #home-input:focus { border: tall #6ae4c5; }
-    #home-input > .input--placeholder { color: #a3afc9; }
-    #tab-np.home #np-top, #tab-np.home #queue-header Button { display: none; }
-    #tab-np.playing #welcome, #tab-np.playing #home-search, #tab-np.playing #home-tip { display: none; }
-    #home-tip { color: #8c9cbf; width: auto; height: 1; }
-    #np-top { height: 9; margin: 1 1 0 1; background: #181f30; padding: 1 2; }
-    #np-thumb { width: 14; height: 7; }
-    #np-meta-box { width: 1fr; height: 7; margin-left: 3; }
-    #np-title { color: #eff3ff; text-style: bold; height: 1; }
-    #np-author { color: #70e2c6; height: 1; }
-    #np-tech { color: #a2afd0; height: 1; }
-    #timeline { height: 1; margin-top: 1; }
-    #np-progress, #np-progress Bar, #min-progress, #min-progress Bar { width: 1fr; }
-    Bar > .bar--bar { color: #69e5c7; background: #39435b; }
-    Bar > .bar--complete { color: #a69eff; }
-    #np-time { color: #bbc5e3; width: auto; margin-left: 2; }
-    #np-controls { height: 1; margin-top: 1; }
-    #np-controls Button, #queue-header Button { height: 1; min-width: 5; padding: 0 1; }
-    Screen.narrow #queue-header Button { padding: 0; }
-    Screen.narrow #home-search Button { min-width: 4; }
-    Screen.tiny #home-offline, Screen.tiny #home-favs, Screen.tiny #q-shuffle { display: none; }
-    #np-controls Button { margin: 0 1 0 0; }
-    #queue-header { height: 1; margin: 1 1; }
-    #queue-label { color: #70e2c6; text-style: bold; width: 1fr; }
-    Screen.narrow Tab { padding: 0 1; }
-    Screen.narrow TabPane { padding: 0; }
-    Screen.narrow #min-thumb, Screen.narrow #ctl-minimal { display: none; }
-    Screen.narrow #min-bar { padding: 1 0; }
-    Screen.narrow #min-controls Button, Screen.narrow #np-controls Button,
-    Screen.narrow #queue-header Button, Screen.narrow #home-search Button { padding: 0 1; min-width: 4; }
-    Screen.short #np-top { margin-top: 0; }
-    Screen.tiny #welcome { height: 1; }
-    Screen.tiny #np-thumb, Screen.tiny #ctl-fav, Screen.tiny #home-tip { display: none; }
-    Screen.tiny #np-top { height: 7; padding: 0 1; }
-    Screen.tiny #np-meta-box { margin-left: 0; }
-    Screen.tiny #queue-header { margin: 0 1; }
-    #minimal-view { display: none; height: 1fr; background: #0e111b; }
-    #minimal-view.active { display: block; }
-    .hidden-in-minimal { display: none; }
-    #min-vis, #min-welcome { height: 1fr; width: 1fr; padding: 0 1; content-align: center middle; }
-    #min-status { height: 1; padding: 0 2; color: #a9b6d2; }
-    #min-quick-row { height: 3; padding: 0 2; align: left middle; }
-    #min-quick-row Button { height: 3; }
-    #min-bar { height: 9; background: #181f30; padding: 1 2; align: left middle; }
-    #min-thumb { width: 14; height: 7; }
-    #min-meta { width: 1fr; height: 7; margin-left: 2; }
-    #min-title { color: #eff3ff; text-style: bold; height: 1; }
-    #min-author { color: #70e2c6; height: 1; }
-    #min-progress { width: 1fr; margin-top: 1; }
-    #min-info { color: #a2afd0; height: 1; }
-    #min-controls { height: 1; margin-top: 1; }
-    #min-controls Button { min-width: 4; margin: 0 1 0 0; }
-    Screen.tiny #min-controls Button { padding: 0; }
-    Screen.tiny #min-welcome { display: none; }
-
-    .toolbar Button { height: 3; }
-    .toolbar { height: 3; margin: 1 1; align: left middle; }
-    .actions { height: 2; margin: 1 1; align: left middle; overflow-x: auto; }
-    Input { width: 1fr; background: #1b2235; border: tall #37425c; color: #f3f5ff; }
-    Input:focus { border: tall #67e4c6; }
-    Button { margin-left: 1; background: #28314b; color: #dce5ff; border: none; min-width: 7; padding: 0 1; height: 1; text-style: none; }
-    Button.on { background: #174139; color: #80e8cc; }
-    Button.primary { background: #6ae4c5; color: #0e1624; text-style: bold; }
-    Button:hover, Button:focus { background: #abacff; color: #0d1426; text-style: bold; }
-    DataTable { height: 1fr; margin: 0 1; background: #101521; border: none; color: #d9e2f5; }
-    DataTable > .datatable--header { background: #1c2437; color: #a2b2d1; text-style: bold; }
-    DataTable > .datatable--cursor { background: #273755; color: #f6f8ff; text-style: bold; }
-    DataTable > .datatable--hover { background: #222e48; }
-    DataTable > .datatable--odd-row { background: #141a29; }
-    LoadingIndicator { height: 1; color: #6ae4c5; display: none; }
-    LoadingIndicator.active { display: block; }
-    """
+    CSS_PATH = Path(__file__).with_name("player.tcss")
 
     BINDINGS = [
         ("question_mark", "shortcuts", "Help"),
         ("f1", "current_track", "Playing"),
+        ("shift+enter", "play_from_selection", "Play from here"),
         ("shift+up", "move_track(-1)", "Move up"),
         ("shift+down", "move_track(1)", "Move down"),
         ("ctrl+s", "save_queue", "Save queue"),
@@ -256,14 +166,17 @@ class SawStreamApp(App):
         self.vis_style = self.settings.get("vis_style", "SPEAK")
         if self.vis_style not in VIS_STYLES:
             self.vis_style = "SPEAK"
-        self.vis_theme = self.settings.get("vis_theme", "CRIMSON")
+        self.vis_theme = self.settings.get("vis_theme", "CITRUS")
         if self.vis_theme not in VIS_THEMES:
-            self.vis_theme = "CRIMSON"
+            self.vis_theme = "CITRUS"
 
         self.queue: list[dict] = []
         self.queue_idx: int = -1
         self._home_tracks = []
         self._table_width = 0
+        self._list_width = 0
+        self._tab_names = {}
+        self._volume_view = None
         self.is_loading_track = False
         self.is_playing_audio = False
         self._vis_idle_drawn = False
@@ -284,14 +197,14 @@ class SawStreamApp(App):
         self.scrape_cancel = threading.Event()
 
     def _lbl(self, key: str, prefix: str) -> str:
-        return f"{prefix}: ON" if self.settings.get(key) else f"{prefix}: OFF"
+        return f"{prefix.title()}   {'On' if self.settings.get(key) else 'Off'}"
 
     def _rep_lbl(self) -> str:
-        return f"REP:{self.settings.get('repeat_mode', 'OFF')}"
+        return f"Repeat   {self.settings.get('repeat_mode', 'OFF').title()}"
 
     def _vis_lbl(self) -> str:
         idx = VIS_STYLES.index(self.vis_style) + 1
-        return f"VIS {idx}/{len(VIS_STYLES)}:{self.vis_style}"
+        return f"{idx} {self.vis_style.title()}"
 
     def _begin_work(self, msg: str) -> None:
         self._busy_count += 1
@@ -300,6 +213,9 @@ class SawStreamApp(App):
 
     def _end_work(self, msg: str = "") -> None:
         self._busy_count = max(0, self._busy_count - 1)
+        # Cancelled HTTP workers can finish after the screen has been removed.
+        if not self.query("#loader"):
+            return
         if msg:
             self.set_status(msg)
             if self.minimal_mode and self.queue_idx < 0:
@@ -308,6 +224,7 @@ class SawStreamApp(App):
             self.query_one("#loader", LoadingIndicator).remove_class("active")
 
     def set_status(self, text: str) -> None:
+        self.query_one("#status-bar").set_class(not text, "empty")
         self.query_one("#status-bar", Static).update(text)
         if self.minimal_mode:
             self.query_one("#min-status", Static).update(text)
@@ -318,121 +235,144 @@ class SawStreamApp(App):
 
         with TabbedContent(id="tabs"):
             with TabPane("1 Deck", id="tab-np", classes="home"):
-                yield Static(id="welcome")
-                with Horizontal(id="home-search"):
-                    yield Input(placeholder="Search or paste a link…", id="home-input")
-                    yield Button("▶  Radio", id="home-radio")
-                    yield Button("♥  Favorites", id="home-favs")
-                    yield Button("↓  Offline", id="home-offline")
+                with Horizontal(id="hero"):
+                    with Vertical(id="heading"):
+                        yield Static(id="welcome", markup=False)
+                        with Horizontal(id="home-search"):
+                            yield Static("❯", id="prompt")
+                            yield Input(placeholder="Search music or paste a link", id="home-input")
+                            yield Static("/", id="search-key")
+                    yield Static(id="world", markup=False)
                 with Horizontal(id="np-top"):
-                    yield Static(mini_idle_artwork(), id="np-thumb", markup=False)
-                    with Vertical(id="np-meta-box"):
-                        yield Static("Ready to play", id="np-title", markup=False)
-                        yield Static("Author: --", id="np-author", markup=False)
-                        yield Static("IDLE  |  Queue: 0 / 0  |  Vol: 100%", id="np-tech", markup=False)
-                        with Horizontal(id="timeline"):
-                            yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="np-progress")
-                            yield Static("0:00 / 0:00", id="np-time", markup=False)
-                        with Horizontal(id="np-controls"):
-                            yield Button("PREV", id="ctl-prev")
-                            yield Button("PLAY", id="ctl-pause", classes="primary")
-                            yield Button("NEXT", id="ctl-next")
-                            yield Button(self._rep_lbl(), id="ctl-repeat")
-                            yield Button("COMPACT", id="ctl-minimal")
-                            yield Button(self._lbl("auto_save_music", "SAVE"), id="ctl-save-music", classes="on" if self.settings["auto_save_music"] else "")
-                with Horizontal(id="queue-header"):
-                    yield Static("Queue", id="queue-label", markup=False)
-                    yield Static("↑ ↓  Browse", id="home-tip")
-                    yield Button("Radio", id="ctl-radio", classes="primary")
-                    yield Button("SHUFFLE", id="q-shuffle")
-                    yield Button("FAVORITES", id="q-favs")
-                    yield Button("FAV", id="ctl-fav")
-                    yield Button("REMOVE", id="q-del")
-                    yield Button("CLEAR", id="q-clear")
-                yield DataTable(id="queue-table", cursor_type="row", zebra_stripes=True)
+                    with Horizontal(id="record", classes="panel"):
+                        yield Static(idle_artwork(), id="np-thumb", markup=False)
+                        with Vertical(id="np-meta-box"):
+                            yield Static("Ready to play", id="np-title", markup=False)
+                            yield Static(id="np-author", markup=False)
+                            yield Static(id="np-tech", markup=False)
+                            with Horizontal(id="timeline"):
+                                yield Meter(id="np-progress")
+                                yield Static("0:00 / —", id="np-time", markup=False)
+                            with Horizontal(id="np-controls"):
+                                yield Button("◀ Prev", id="ctl-prev")
+                                yield Button("Play", id="ctl-pause", classes="primary")
+                                yield Button("Next ▶", id="ctl-next")
+                                yield Button("♥ Like", id="ctl-fav")
+                                yield Button("Compact", id="ctl-minimal")
+                    with Vertical(id="mixer", classes="panel rail"):
+                        yield Static(id="volume-info")
+                        yield Meter(id="volume-meter", total=150)
+                        with Horizontal(id="volume-controls"):
+                            yield Button("−", id="vol-down")
+                            yield Button("Mute", id="vol-mute")
+                            yield Button("+", id="vol-up")
+                        yield Button(self._rep_lbl(), id="ctl-repeat")
+                        yield Button(self._lbl("auto_save_music", "Save"), id="ctl-save-music",
+                                     classes="on" if self.settings["auto_save_music"] else "")
+                with Horizontal(id="browse"):
+                    yield DataTable(id="queue-table", cursor_type="row")
+                    with Vertical(id="library", classes="panel rail"):
+                        yield Button(id="home-radio")
+                        yield Button(id="home-favs")
+                        yield Button(id="home-offline")
+                        yield Button(id="home-queue")
+                    with Vertical(id="queue-actions", classes="panel rail"):
+                        yield Button("▶  My radio", id="ctl-radio")
+                        yield Button("♥  Favorites", id="q-favs")
+                        yield Button("⇄  Shuffle", id="q-shuffle")
+                        yield Button("↓  Save queue", id="q-save")
+                        yield Button("−  Remove track", id="q-del")
+                        yield Button("×  Clear queue", id="q-clear")
 
             with TabPane("2 YouTube", id="tab-yt"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Search YouTube OR paste any Video / Playlist URL...", id="yt-input")
-                    yield Button("SEARCH / LOAD", id="yt-search", classes="primary")
-                    yield Button("HOME", id="yt-home")
+                    yield Input(placeholder="Search YouTube or paste a link", id="yt-input")
+                    yield Button("Search", id="yt-search", classes="primary")
+                    yield Button("Home", id="yt-home")
                 yield DataTable(id="yt-table", cursor_type="row")
                 with Horizontal(classes="actions"):
-                    yield Button("WATCH VIDEO", id="yt-play-win", classes="primary")
-                    yield Button("PLAY AUDIO IN DECK", id="yt-play-audio")
+                    yield Button("▶ Video", id="yt-play-win", classes="primary")
+                    yield Button("Play audio", id="yt-play-audio")
                     yield Button(self._lbl("auto_save_video", "SAVE VID"), id="ctl-save-video", classes="on" if self.settings["auto_save_video"] else "")
-                    yield Button("DOWNLOAD MP4", id="yt-dl")
+                    yield Button("↓ MP4", id="yt-dl")
 
             with TabPane("3 Music", id="tab-music"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Search song/artist OR paste YouTube / Spotify URL...", id="music-input")
-                    yield Button("SEARCH / PLAY", id="music-search", classes="primary")
-                    yield Button("ENGLISH PICKS", id="music-home")
-                    yield Button("MY RADIO", id="music-radio", classes="primary")
+                    yield Input(placeholder="Search music or paste a link", id="music-input")
+                    yield Button("Search", id="music-search", classes="primary")
+                    yield Button("Picks", id="music-home")
+                    yield Button("My radio", id="music-radio", classes="primary")
                 yield DataTable(id="music-table", cursor_type="row")
                 with Horizontal(classes="actions"):
-                    yield Button("PLAY IN DECK", id="music-play", classes="primary")
-                    yield Button("+ QUEUE", id="music-queue")
-                    yield Button("PLAY ALL OFFLINE", id="music-offline")
-                    yield Button("DOWNLOAD MP3", id="music-dl")
+                    yield Button("▶ Play", id="music-play", classes="primary")
+                    yield Button("+ Queue", id="music-queue")
+                    yield Button("Offline mix", id="music-offline")
+                    yield Button("↓ MP3", id="music-dl")
 
             with TabPane("4 Anime", id="tab-anime"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Search Anime (AniList + MyAnimeList + Kitsu)...", id="anime-input")
-                    yield Button("SEARCH", id="anime-search", classes="primary")
-                    yield Button("TRENDING", id="anime-home")
+                    yield Input(placeholder="Search anime", id="anime-input")
+                    yield Button("Search", id="anime-search", classes="primary")
+                    yield Button("Trending", id="anime-home")
                 yield DataTable(id="anime-table", cursor_type="row")
                 with Horizontal(classes="actions"):
-                    yield Button("WATCH SUB", id="anime-sub", classes="primary")
-                    yield Button("WATCH DUB", id="anime-dub")
-                    yield Button("WHERE TO WATCH", id="anime-where")
+                    yield Button("▶ Sub", id="anime-sub", classes="primary")
+                    yield Button("▶ Dub", id="anime-dub")
+                    yield Button("Where to watch", id="anime-where")
                     yield Button(self._lbl("auto_save_anime", "SAVE ANIME"), id="ctl-save-anime", classes="on" if self.settings["auto_save_anime"] else "")
 
             with TabPane("5 Movies", id="tab-movies"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Search Movies or TV Series (IMDb + YTS + TVMaze)...", id="movie-input")
-                    yield Button("SEARCH", id="movie-search", classes="primary")
-                    yield Button("TRENDING", id="movie-home")
+                    yield Input(placeholder="Search movies or TV shows", id="movie-input")
+                    yield Button("Search", id="movie-search", classes="primary")
+                    yield Button("Trending", id="movie-home")
                 yield DataTable(id="movie-table", cursor_type="row")
                 with Horizontal(classes="actions"):
-                    yield Button("STREAM MOVIE/TV", id="movie-stream", classes="primary")
-                    yield Button("WHERE TO WATCH", id="movie-where")
+                    yield Button("▶ Watch", id="movie-stream", classes="primary")
+                    yield Button("Where to watch", id="movie-where")
                     yield Button(self._lbl("auto_save_movies", "SAVE MOVIE"), id="ctl-save-movies", classes="on" if self.settings["auto_save_movies"] else "")
 
             with TabPane("6 Offline", id="tab-offline"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Filter local offline library...", id="offline-filter")
-                    yield Button("RESCAN", id="offline-rescan", classes="primary")
-                    yield Button("PLAY ALL MUSIC", id="offline-play-all")
+                    yield Input(placeholder="Filter saved files", id="offline-filter")
+                    yield Button("Rescan", id="offline-rescan", classes="primary")
+                    yield Button("Play all music", id="offline-play-all")
                 yield DataTable(id="offline-table", cursor_type="row")
                 with Horizontal(classes="actions"):
-                    yield Button("PLAY SELECTED", id="offline-play", classes="primary")
-                    yield Button("TRASH…", id="offline-delete")
+                    yield Button("▶ Play", id="offline-play", classes="primary")
+                    yield Button("Trash…", id="offline-delete")
 
             with TabPane("7 Scraper", id="tab-scraper"):
                 with Horizontal(classes="toolbar"):
-                    yield Input(placeholder="Paste @handle, Channel URL, or Playlist URL...", id="scrape-input")
-                    yield Button("PUBLIC PLAYLISTS", id="scrape-pl", classes="primary")
-                    yield Button("FULL CHANNEL", id="scrape-full")
-                    yield Button("STOP", id="scrape-stop")
+                    yield Input(placeholder="Channel, playlist or @handle", id="scrape-input")
+                    yield Button("Playlists", id="scrape-pl", classes="primary")
+                    yield Button("Full scan", id="scrape-full")
+                    yield Button("Stop", id="scrape-stop")
                 with Horizontal(classes="actions"):
-                    yield Button("ALL", id="sf-all")
-                    yield Button("PLAYLISTS", id="sf-playlists")
-                    yield Button("VIDEOS", id="sf-videos")
-                    yield Button("SHORTS", id="sf-shorts")
-                    yield Button("QUEUE ALL", id="scrape-queue", classes="primary")
-                    yield Button("WATCH", id="scrape-watch")
-                    yield Button("EXPORT", id="scrape-export")
+                    yield Button("All", id="sf-all")
+                    yield Button("Lists", id="sf-playlists")
+                    yield Button("Videos", id="sf-videos")
+                    yield Button("Shorts", id="sf-shorts")
+                    yield Button("+ All", id="scrape-queue", classes="primary")
+                    yield Button("Watch", id="scrape-watch")
+                    yield Button("Export", id="scrape-export")
                     yield Button("MP3", id="scrape-mp3")
                     yield Button("MKV", id="scrape-mkv")
                 yield DataTable(id="scrape-table", cursor_type="row")
 
             with TabPane("8 Mirrors", id="tab-mirrors"):
                 with Horizontal(classes="toolbar"):
-                    yield Button("PING ALL MIRRORS", id="mirror-check", classes="primary")
+                    yield Button("Check mirrors", id="mirror-check", classes="primary")
                 yield DataTable(id="mirror-table", cursor_type="row")
 
-        yield Static("", id="status-bar", markup=False)
+        with Horizontal(id="dock"):
+            yield Button("F1  Deck", id="dock-back")
+            yield Static(id="dock-title", markup=False)
+            yield Meter(id="dock-progress")
+            yield Static(id="dock-time")
+            yield Button("Pause", id="dock-pause", classes="primary")
+            yield Button("Next ▶", id="dock-next")
+        yield Static("", id="status-bar", markup=False, classes="empty")
         yield Static(id="shortcuts")
 
         # --- MINIMAL VISUALIZER + SPOTIFY-STYLE PLAYER DOCK ---
@@ -445,41 +385,97 @@ class SawStreamApp(App):
                     placeholder="Search music, paste a playlist or drop a file…",
                     id="min-quick",
                 )
-                yield Button("MY RADIO", id="m-radio", classes="primary")
-            with Horizontal(id="min-bar"):
+                yield Button("My radio", id="m-radio", classes="primary")
+            with Horizontal(id="min-bar", classes="panel"):
                 yield Static(mini_idle_artwork(), id="min-thumb", markup=False)
                 with Vertical(id="min-meta"):
                     yield Static("Ready to play", id="min-title", markup=False)
                     yield Static("Search above or start Radio", id="min-author", markup=False)
-                    yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="min-progress")
+                    yield Meter(id="min-progress")
                     yield Static("b  Visualizer    /  Search    v  Full deck", id="min-info", markup=False)
                     with Horizontal(id="min-controls"):
-                        yield Button("|<", id="m-prev")
-                        yield Button("PLAY", id="m-pause", classes="primary")
-                        yield Button(">|", id="m-next")
-                        yield Button("FAV", id="m-fav")
-                        yield Button("VIS", id="m-vis")
+                        yield Button("◀", id="m-prev")
+                        yield Button("Play", id="m-pause", classes="primary")
+                        yield Button("▶", id="m-next")
+                        yield Button("♥ Like", id="m-fav")
+                        yield Button("Visuals", id="m-vis")
                         yield Button(self._lbl("auto_save_music", "SAVE"), id="m-save")
-                        yield Button("FULL", id="m-full")
+                        yield Button("Deck", id="m-full")
 
     def on_resize(self, event: events.Resize) -> None:
-        self.screen.set_class(event.size.width < 90, "narrow")
-        self.screen.set_class(event.size.height < 30, "short")
-        self.screen.set_class(event.size.height < 20 or event.size.width < 68, "tiny")
         if self.query("#min-welcome"):
             self._layout_deck(event.size)
 
     def _layout_deck(self, size):
-        width = size.width
-        logo = banner(50 if size.height < 20 else width - 6)
-        self.query_one("#welcome", Static).update(logo)
-        self.query_one("#min-welcome", Static).update(logo)
-        self.query_one("#min-welcome").display = not self._visualizer_enabled and size.height >= 19
-        self.query_one("#shortcuts", Static).update(hints(width, bool(self.queue)))
+        width, height = size
+        tiny = height < 18 or width < 68
+        screen = self.query_one("#tabs").screen
+        for name, enabled in (("slim", width < 68), ("narrow", width < 90),
+                              ("solo", width < 98), ("condensed", width < 114),
+                              ("short", height < 30), ("tight", height < 22), ("tiny", tiny)):
+            screen.set_class(enabled, name)
+        usable = width - (0 if width < 68 else 2 if width < 90 else 4)
+        show_world = usable >= 87 and not tiny
+        big = usable >= (102 if show_world else 72)
+        wordmark = banner(9 if tiny else 68 if big else 55)
+        self.query_one("#welcome", Static).update(wordmark)
+        heading = self.query_one("#heading")
+        logo_width = len(wordmark.plain.splitlines()[0])
+        heading.styles.width = min(usable, logo_width + 4) if not tiny else usable
+        self.query_one("#hero").styles.align_horizontal = "left" if show_world else "center"
+        atlas = self.query_one("#world", Static)
+        atlas.display = show_world
+        if show_world:
+            columns = min(70, usable - logo_width - 6)
+            atlas.update(world(columns, 7 if height < 22 else 9 if height < 30 else 10))
+        self.query_one("#min-welcome", Static).update(banner(width - 4))
+        self.query_one("#min-welcome").display = not self._visualizer_enabled and height >= 19
+        self._update_hints()
         if self._table_width != width:
             self._table_width = width
+            self._player_view = None
+            tabs = self.query_one("#tabs", TabbedContent)
+            compact_names = ("Deck", "YT", "Music", "Anime", "Film", "Local", "Scan", "Hosts")
+            for i, pane in enumerate(tabs.query(TabPane), 1):
+                tab = tabs.get_tab(pane)
+                name = self._tab_names.setdefault(pane.id, tab.label)
+                label = f"{i} {compact_names[i-1]}" if width < 80 else name
+                tab.label = str(i) if width < 64 else label
+            rail = 0 if width < 68 else 23 if width < 90 else 28
+            self._list_width = usable - (rail + 1 if rail else 0)
+            for name, icon, text, key, ink in (
+                ("radio", "▶", "My radio", "a", "#d0f64b"),
+                ("favs", "♥", "Favorites", "f", "#ff9383"),
+                ("offline", "↓", "Offline", "6", "#62dfbc"),
+                ("queue", "↺", "Saved queue", "^O", "#ffc26a"),
+            ):
+                cells = 18 if width < 90 else 21
+                self.query_one(f"#home-{name}", Button).label = Text.assemble(
+                    (icon, ink), "  ", text.ljust(cells - 3 - len(key)), (key, "#a3b1bb"))
             self.refresh_queue_table()
-            self._layout_lists(width)
+            self._layout_lists(usable)
+
+    def _update_hints(self):
+        tab = self.query_one("#tabs", TabbedContent).active
+        self.query_one("#dock").display = (not self.minimal_mode and tab != "tab-np"
+                                          and 0 <= self.queue_idx < len(self.queue))
+        self.query_one("#shortcuts", Static).update(hints(self.size.width, bool(self.queue), tab))
+
+    def _show_volume(self, volume, muted=False):
+        if self._volume_view == (volume, muted):
+            return
+        self._volume_view = (volume, muted)
+        label = "Muted" if muted else "Volume"
+        self.query_one("#volume-info", Static).update(f"{label}   {volume} / 150%")
+        self.query_one("#volume-meter", Meter).update(progress=0 if muted else volume)
+        self.query_one("#vol-mute", Button).label = "Sound" if muted else "Mute"
+
+    @on(Meter.Changed)
+    def _adjust_meter(self, event: Meter.Changed):
+        if event.meter.id == "volume-meter":
+            self._desktop_volume(round(event.value))
+        elif self._active_track and not self.is_loading_track:
+            self.mpv.seek_absolute(event.value)
 
     def _layout_lists(self, width):
         layouts = {
@@ -495,9 +491,9 @@ class SawStreamApp(App):
             table = self.query_one(f"#{name}-table", DataTable)
             rows = [table.get_row_at(i) for i in range(table.row_count)]
             selected = table.cursor_row
-            available = width - (4 if width < 90 else 8) - 2 * len(layout)
+            available = width - 5 - 2 * len(layout)
             table.clear(columns=True)
-            table.zebra_stripes = True
+            table.zebra_stripes = False
             for label, percent in layout:
                 table.add_column(label, width=max(5, available * percent // 100))
             table.add_rows(rows)
@@ -507,8 +503,15 @@ class SawStreamApp(App):
     def action_shortcuts(self):
         self.push_screen(Dialog("SawStream   /   Keyboard shortcuts", HELP))
 
+    def action_play_from_selection(self):
+        """Queue the displayed shelf without switching on continuous radio."""
+        table = self.query_one("#queue-table", DataTable)
+        if self.focused is table and not self.queue and self._home_tracks:
+            self.replace_queue([row.copy() for row in self._home_tracks], index=table.cursor_row)
+
     def action_current_track(self):
-        self._apply_minimal_mode(False)
+        if self.minimal_mode:
+            self._apply_minimal_mode(False, restore_focus=False)
         self.query_one("#tabs", TabbedContent).active = "tab-np"
         table = self.query_one("#queue-table", DataTable)
         table.focus()
@@ -545,8 +548,20 @@ class SawStreamApp(App):
 
     def on_mount(self) -> None:
         self.run_worker(self.desktop.connect())
+        # Repeated transport clicks should not be swallowed by a button animation.
+        for button in self.query("#volume-controls Button, #np-controls Button, #min-controls Button, #dock Button"):
+            button.active_effect_duration = 0
+        for selector, label in {
+            "library": "Quick access", "queue-actions": "Actions", "record": "Now playing",
+            "mixer": "Mixer", "min-bar": "Player", "yt-table": "YouTube", "music-table": "Music",
+            "anime-table": "Anime", "movie-table": "Movies & TV", "offline-table": "Offline files",
+            "scrape-table": "Channel", "mirror-table": "Mirror health",
+        }.items():
+            self.query_one(f"#{selector}").border_title = label
         self._layout_deck(self.size)
-        self.query_one("#queue-table").focus()
+        self._show_volume(self.mpv.initial_volume)
+        if not self.minimal_mode:
+            self.query_one("#queue-table").focus()
         self.set_interval(0.25, self.poll_player)
         self._visualizer_timer = self.set_interval(0.067, self.tick_visualizer, pause=True)
         if self.minimal_mode:
@@ -582,7 +597,7 @@ class SawStreamApp(App):
             self.load_and_play_url(cleaned)
 
     # --- MINIMAL MODE & VISUALIZER CONTROLS ---
-    def _apply_minimal_mode(self, enabled: bool) -> None:
+    def _apply_minimal_mode(self, enabled: bool, *, restore_focus=True) -> None:
         self.minimal_mode = enabled
         for cid in ("#status-bar", "#loader", "#tabs", "#shortcuts"):
             w = self.query_one(cid)
@@ -598,6 +613,9 @@ class SawStreamApp(App):
             mv.remove_class("active")
             self._refresh_visualizer()
         self._player_view = None
+        self._update_hints()
+        if not enabled and restore_focus:
+            self._focus_results()
 
     def action_toggle_minimal(self) -> None:
         if isinstance(self.focused, Input):
@@ -657,14 +675,27 @@ class SawStreamApp(App):
             return
         if self.minimal_mode:
             self.query_one("#min-quick", Input).focus()
-        elif not self.queue and self.query_one("#tabs", TabbedContent).active == "tab-np":
-            self.query_one("#home-input", Input).focus()
-        else:
+            return
+        tab = self.query_one("#tabs", TabbedContent).active
+        if tab == "tab-mirrors":
+            self.check_mirrors()
+            return
+        if tab == "tab-np" and self.queue:
             self.action_switch_tab("tab-music")
-            self.query_one("#music-input", Input).focus()
+            tab = "tab-music"
+        self.query_one(f"#{tab} Input", Input).focus()
+
+    def _focus_results(self):
+        if not self.minimal_mode:
+            tab = self.query_one("#tabs", TabbedContent).active
+            if tab:
+                self.query_one(f"#{tab} DataTable").focus()
 
     def action_unfocus_inputs(self) -> None:
-        self.set_focus(None)
+        if self.minimal_mode:
+            self.set_focus(None)
+        else:
+            self._focus_results()
 
     def tick_visualizer(self) -> None:
         if not self.minimal_mode or not self._visualizer_enabled or not self.is_playing_audio:
@@ -689,6 +720,9 @@ class SawStreamApp(App):
     @on(TabbedContent.TabActivated)
     def on_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         tid = event.pane.id
+        self._update_hints()
+        if not isinstance(self.focused, Input) or self.focused not in event.pane.query(Input):
+            self._focus_results()
         if tid == "tab-offline" and not self._offline_items:
             self.scan_library()
         if tid in self._loaded_tabs:
@@ -698,7 +732,7 @@ class SawStreamApp(App):
             self.load_yt("")
         elif tid == "tab-music" and not self.music_rows:
             self._loaded_tabs.add(tid)
-            self.load_music("")
+            self.load_music(self.query_one("#music-input", Input).value.strip())
         elif tid == "tab-mirrors":
             self._loaded_tabs.add(tid)
             self.check_mirrors()
@@ -726,17 +760,20 @@ class SawStreamApp(App):
                 label = "Recent and featured" if recent else "Featured tracks"
         else:
             label = f"Queue  {self.queue_idx + 1}/{len(self.queue)}"
-        self.query_one("#queue-label", Static).update(label)
-        self.query_one("#shortcuts", Static).update(hints(self._table_width, not home))
+        t.border_title = label
+        self._update_hints()
         rows = self._home_tracks if home else self.queue
+        t.border_subtitle = f"{len(rows)} tracks" if home else ""
         index = t.cursor_row if home else max(0, self.queue_idx)
         t.clear(columns=True)
-        # Reserve space for cell padding, the pane margins and a scrollbar.
-        available = max(16, self._table_width - (2 if self._table_width < 90 else 6) - 22)
-        artist = available // 3
-        for name, width in (("#", 4), ("Track", available - artist), ("Artist", artist),
-                            ("Source" if home else "Time", 8)):
-            t.add_column(name, width=width)
+        # Four cells for frame/padding and one for the scrollbar.
+        available = self._list_width - 5 - 5 - (10 if not home else 0) - 4
+        artist = max(7, available * 2 // 5)
+        t.add_column("#", width=3)
+        t.add_column("Track", width=max(6, available - artist))
+        t.add_column("Artist", width=artist)
+        if not home:
+            t.add_column("Time", width=8)
         t.add_rows(track_cells(row, i, not home and i == self.queue_idx, home)
                    for i, row in enumerate(rows))
         t.move_cursor(row=min(index, len(rows) - 1))
@@ -775,8 +812,36 @@ class SawStreamApp(App):
         self._play_token += 1
         self.is_loading_track = False
         self.is_playing_audio = False
+        self._active_track = None
+        self._pending_first_frame = False
         self.mpv.stop()
         self._finalize_track(self._play_token - 1)
+        for selector in ("#np-progress", "#min-progress", "#dock-progress"):
+            self.query_one(selector, Meter).update(total=0, progress=0)
+        for selector in ("#m-pause", "#ctl-pause", "#dock-pause"):
+            self.query_one(selector, Button).label = "Play"
+        self.query_one("#np-time", Static).update("0:00 / —")
+        for selector in ("#np-tech", "#min-info", "#dock-time"):
+            self.query_one(selector, Static).update("Stopped")
+
+    def _reset_selection(self, index=0):
+        self._cancel_radio()
+        self._request_target()
+        self._desktop_stop()
+        self.set_status("")
+        self.queue_idx = min(index, len(self.queue) - 1)
+        selected = self.queue[self.queue_idx] if self.queue else {}
+        title = selected.get("title") or "Ready to play"
+        author = selected.get("author") or "Search above or start Radio"
+        for selector in ("#np-title", "#min-title", "#dock-title"):
+            self.query_one(selector, Static).update(title)
+        for selector in ("#np-author", "#min-author"):
+            self.query_one(selector, Static).update(author)
+        self.query_one("#np-thumb", Static).update(idle_artwork())
+        self.query_one("#min-thumb", Static).update(mini_idle_artwork())
+        self.query_one("#min-status", Static).update("")
+        self.refresh_queue_table()
+        self.query_one("#queue-table").focus()
 
     def poll_player(self) -> None:
         state = self.mpv.snapshot_state()
@@ -795,8 +860,8 @@ class SawStreamApp(App):
             self._pending_first_frame = False
             self._active_track = None
             self.is_playing_audio = False
-            for selector in ("#m-pause", "#ctl-pause"):
-                self.query_one(selector, Button).label = "PLAY"
+            for selector in ("#m-pause", "#ctl-pause", "#dock-pause"):
+                self.query_one(selector, Button).label = "Play"
             self._finalize_track(self._play_token)
             if phase == "error" and self._pending_stream_retry and not state.get("pos"):
                 self._prefetch = None
@@ -815,7 +880,7 @@ class SawStreamApp(App):
             self._pending_stream_retry = False
             self._radio_failures = 0
             self._save_history(self._active_track)
-            self.set_status(f"Playing {self._active_track['title']}")
+            self.set_status("")
             self._prefill_radio()
             self._load_lyrics(
                 self._play_token,
@@ -841,19 +906,27 @@ class SawStreamApp(App):
             return
         self._player_view = player_view
         self._prefetch_next()
+        self._show_volume(vol, muted)
+        if dur and not self.queue[self.queue_idx].get("duration"):
+            self.queue[self.queue_idx]["duration"] = dur
+            self.query_one("#queue-table", DataTable).update_cell_at(
+                Coordinate(self.queue_idx, 3), Text(fmt_dur(dur)))
         state_label = "Paused" if paused else "Playing"
         queue_label = f"Track {self.queue_idx + 1}/{len(self.queue)}"
         volume = "Muted" if muted else f"Vol {vol}%"
         time_label = f"{fmt_dur(pos)} / {fmt_dur(dur)}"
-        for selector in ("#m-pause", "#ctl-pause"):
-            self.query_one(selector, Button).label = "PLAY" if paused else "PAUSE"
+        for selector in ("#m-pause", "#ctl-pause", "#dock-pause"):
+            self.query_one(selector, Button).label = "Play" if paused else "Pause"
+        self.query_one("#dock-time", Static).update(time_label)
+        self.query_one("#dock-progress", Meter).update(total=dur, progress=min(pos, dur))
         if self.minimal_mode:
             self.query_one("#min-info", Static).update(f"{time_label}  ·  {state_label}  ·  {queue_label}  ·  {volume}")
-            self.query_one("#min-progress", ProgressBar).update(total=dur or 100, progress=min(pos, dur))
+            self.query_one("#min-progress", Meter).update(total=dur, progress=min(pos, dur))
         else:
-            self.query_one("#np-tech", Static).update(f"{state_label} · {self.current_source_tag}  |  {queue_label}  |  {volume}")
+            extra = volume if self.size.width < 98 or self.size.height < 18 else queue_label
+            self.query_one("#np-tech", Static).update(f"{state_label}  ·  {self.current_source_tag}  ·  {extra}")
             self.query_one("#np-time", Static).update(time_label)
-            self.query_one("#np-progress", ProgressBar).update(total=dur or 100, progress=min(pos, dur))
+            self.query_one("#np-progress", Meter).update(total=dur, progress=min(pos, dur))
 
     def _prefetch_next(self) -> None:
         next_index = self.queue_idx + 1
@@ -929,6 +1002,7 @@ class SawStreamApp(App):
         else:
             self.set_status("Queue finished")
             self.query_one("#np-tech", Static).update("Queue finished")
+            self.query_one("#dock-time", Static).update("Finished")
             self.query_one("#min-info", Static).update("Queue finished")
 
     def _cancel_radio(self) -> None:
@@ -991,6 +1065,7 @@ class SawStreamApp(App):
         self.set_status(f"Playback failed: {error}")
         self.query_one("#min-info", Static).update("Playback failed")
         self.query_one("#np-tech", Static).update("Playback failed")
+        self.query_one("#dock-time", Static).update("Failed")
         if self._radio_active:
             self._radio_failures += 1
             if self._radio_failures < 3:
@@ -1110,6 +1185,7 @@ class SawStreamApp(App):
         if not self.minimal_mode:
             self.query_one("#tabs", TabbedContent).active = "tab-np"
         self.play_queue_index(index)
+        self._focus_results()
 
     def play_queue_index(self, idx: int, *, retry=False) -> None:
         if not 0 <= idx < len(self.queue):
@@ -1119,12 +1195,17 @@ class SawStreamApp(App):
         self.queue_idx = idx
         self._radio_waiting = False
         self.is_loading_track = True
-        self.query_one("#np-thumb", Static).update(mini_idle_artwork())
+        self.query_one("#np-thumb", Static).update(idle_artwork())
         self.query_one("#min-thumb", Static).update(mini_idle_artwork())
         self.query_one("#np-author", Static).update(self.queue[idx].get("author", ""))
         self.query_one("#np-tech", Static).update("Loading…")
         self.query_one("#np-time", Static).update("0:00 / —")
-        self.query_one("#np-progress", ProgressBar).update(total=100, progress=0)
+        self.query_one("#dock-title", Static).update(self.queue[idx]["title"])
+        self.query_one("#dock-time", Static).update("Loading…")
+        self.query_one("#dock-progress", Meter).update(total=0, progress=0)
+        self.query_one("#min-progress", Meter).update(total=0, progress=0)
+        self.query_one("#min-info", Static).update("Loading…")
+        self.query_one("#np-progress", Meter).update(total=0, progress=0)
         self._active_track = None
         self._pending_first_frame = False
         self._last_min_lyric = None
@@ -1203,8 +1284,8 @@ class SawStreamApp(App):
         self.is_loading_track = False
         self.current_source_tag = source
         self.query_one("#np-title", Static).update(track["title"])
+        self.query_one("#dock-title", Static).update(track["title"])
         self.query_one("#np-author", Static).update(track["author"])
-        self.query_one("#np-thumb", Static).update(mini_idle_artwork())
         self.query_one("#min-title", Static).update(track["title"])
         self.query_one("#min-author", Static).update(track["author"])
         self.query_one("#min-thumb", Static).update(mini_idle_artwork())
@@ -1220,7 +1301,7 @@ class SawStreamApp(App):
             if token == self._play_token and art:
                 track["art_path"] = art
         url = "" if track.get("local_path") else track.get("thumbnail", "")
-        _, compact = await _background(
+        cover, compact = await _background(
             render_covers, url, track.get("offline_id") or track.get("id", ""),
             track.get("art_path") if track.get("local_path") else None,
         )
@@ -1230,11 +1311,11 @@ class SawStreamApp(App):
             art = cover_uri(track)
             if art.startswith("file:"):
                 track["art_path"] = unquote(urlsplit(art).path)
-        self._show_cover(token, compact)
+        self._show_cover(token, cover, compact)
 
-    def _show_cover(self, token: int, compact: Text) -> None:
+    def _show_cover(self, token: int, cover: Text, compact: Text) -> None:
         if token == self._play_token:
-            self.query_one("#np-thumb", Static).update(compact)
+            self.query_one("#np-thumb", Static).update(cover)
             self.query_one("#min-thumb", Static).update(compact)
 
     @work(group="lyrics", exclusive=True)
@@ -1449,7 +1530,7 @@ class SawStreamApp(App):
         if isinstance(self.focused, Input):
             return
         if self.minimal_mode:
-            self._apply_minimal_mode(False)
+            self._apply_minimal_mode(False, restore_focus=False)
         self.query_one("#tabs", TabbedContent).active = tab_id
 
     def action_toggle_pause(self) -> None:
@@ -1538,9 +1619,19 @@ class SawStreamApp(App):
     def action_favorite_current(self) -> None:
         if isinstance(self.focused, Input):
             return
+        if not self.queue:
+            self._open_favorites()
+            return
         if 0 <= self.queue_idx < len(self.queue):
             added = toggle_favorite(self.queue[self.queue_idx])
             self.set_status(f"{'FAVORITED' if added else 'UNFAVORITED'}: {self.queue[self.queue_idx]['title'][:45]}")
+
+    def _open_favorites(self):
+        favorites = load_favorites()
+        if favorites:
+            self.replace_queue(favorites)
+        else:
+            self.set_status("No favorites yet · Press f while playing to add one")
 
     def action_toggle_save(self, key: str) -> None:
         if isinstance(self.focused, Input):
@@ -1621,6 +1712,7 @@ class SawStreamApp(App):
             self.load_and_play_url(value)
         else:
             self.query_one("#music-input", Input).value = value
+            self._loaded_tabs.add("tab-music")
             self.action_switch_tab("tab-music")
             self.load_music(value)
             self.query_one("#music-table").focus()
@@ -1637,25 +1729,34 @@ class SawStreamApp(App):
     @on(Input.Submitted, "#yt-input")
     def on_yt_submit(self, event: Input.Submitted):
         self.load_yt(event.value.strip())
+        self._focus_results()
 
     @on(Input.Submitted, "#music-input")
     def on_music_submit(self, event: Input.Submitted):
         val = event.value.strip()
         self.load_and_play_url(val) if is_url(val) else self.load_music(val)
+        self._focus_results()
 
     @on(Input.Submitted, "#anime-input")
     def on_anime_submit(self, event: Input.Submitted):
         self.load_anime(event.value.strip())
+        self._focus_results()
 
     @on(Input.Submitted, "#movie-input")
     def on_movie_submit(self, event: Input.Submitted):
         self.load_movies(event.value.strip())
+        self._focus_results()
 
     @on(Input.Submitted, "#scrape-input")
     def on_scrape_submit(self, event: Input.Submitted):
         val = event.value.strip()
         if val:
             self.run_scrape(val, playlists_only=True)
+            self._focus_results()
+
+    @on(Input.Submitted, "#offline-filter")
+    def on_offline_submit(self):
+        self._focus_results()
 
     @on(Input.Changed, "#offline-filter")
     def on_offline_filter(self, event: Input.Changed):
@@ -1668,14 +1769,29 @@ class SawStreamApp(App):
         # Always unfocus buttons in minimal mode so Space/n/p/b hotkeys stay live!
         if self.minimal_mode:
             self.set_focus(None)
+        elif bid in {"ctl-pause", "ctl-prev", "ctl-next", "ctl-save-music", "ctl-repeat",
+                     "vol-up", "vol-mute", "vol-down", "ctl-fav", "dock-pause", "dock-next"}:
+            self._focus_results()
 
-        if bid == "home-offline":
+        if bid == "dock-back":
+            self.action_current_track()
+        elif bid == "home-queue":
+            self.action_restore_queue()
+        elif bid == "q-save":
+            self.action_save_queue()
+        elif bid == "vol-down":
+            self.action_vol_down()
+        elif bid == "vol-up":
+            self.action_vol_up()
+        elif bid == "vol-mute":
+            self.action_toggle_mute()
+        elif bid == "home-offline":
             self.action_switch_tab("tab-offline")
         elif bid in ("home-radio", "ctl-radio", "m-radio", "music-radio"):
             self.action_radio()
-        elif bid in ("ctl-pause", "m-pause"):
+        elif bid in ("ctl-pause", "m-pause", "dock-pause"):
             self.action_toggle_pause()
-        elif bid in ("ctl-next", "m-next"):
+        elif bid in ("ctl-next", "m-next", "dock-next"):
             self.action_next_track()
         elif bid in ("ctl-prev", "m-prev"):
             self.action_prev_track()
@@ -1688,7 +1804,7 @@ class SawStreamApp(App):
         elif bid == "m-vis":
             self._visualizer_enabled = not self._visualizer_enabled
             self._refresh_visualizer()
-            self.query_one("#m-vis", Button).label = self._vis_lbl() if self._visualizer_enabled else "VIS"
+            self.query_one("#m-vis", Button).label = self._vis_lbl() if self._visualizer_enabled else "Visuals"
         elif bid == "m-full":
             self._apply_minimal_mode(False)
         elif bid == "ctl-minimal":
@@ -1702,47 +1818,21 @@ class SawStreamApp(App):
         elif bid == "ctl-save-movies":
             self.action_toggle_save("auto_save_movies")
         elif bid in ("q-favs", "home-favs"):
-            favs = load_favorites()
-            if favs:
-                self.replace_queue(favs)
-            else:
-                self.set_status("NO FAVORITES YET (PRESS 'f' WHILE PLAYING).")
+            self._open_favorites()
         elif bid == "q-del":
             t = self.query_one("#queue-table", DataTable)
             if self.queue and 0 <= t.cursor_row < len(self.queue):
                 idx = t.cursor_row
                 self.queue.pop(idx)
-                if idx < self.queue_idx: self.queue_idx -= 1
-                elif idx == self.queue_idx:
-                    self._cancel_radio()
-                    self._play_token += 1
-                    self.mpv.stop()
-                    self._finalize_track(self._play_token - 1)
-                    self.queue_idx = -1
-                    self.is_loading_track = False
-                    self.is_playing_audio = False
-                self.refresh_queue_table()
+                if idx == self.queue_idx:
+                    self._reset_selection(idx)
+                else:
+                    if idx < self.queue_idx:
+                        self.queue_idx -= 1
+                    self.refresh_queue_table()
         elif bid == "q-clear":
-            self._cancel_radio()
-            self._request_target()
-            self._play_token += 1
-            self.mpv.stop()
-            self._finalize_track(self._play_token - 1)
-            self.set_status("")
-            self.query_one("#min-progress", ProgressBar).update(total=100, progress=0)
             self.queue = []
-            self.queue_idx = -1
-            self.is_loading_track = False
-            self.is_playing_audio = False
-            self.refresh_queue_table()
-            self.query_one("#np-thumb", Static).update(mini_idle_artwork())
-            self.query_one("#queue-table").focus()
-            self.query_one("#np-title", Static).update("Ready to play")
-            self.query_one("#np-author", Static).update("Author: --")
-            self.query_one("#min-thumb", Static).update(mini_idle_artwork())
-            self.query_one("#min-title", Static).update("Ready to play")
-            self.query_one("#min-author", Static).update("Search above or start Radio")
-            self.query_one("#min-info", Static).update("0:00 / 0:00   ·   IDLE")
+            self._reset_selection()
         elif bid == "yt-search":
             self.load_yt(self.query_one("#yt-input", Input).value.strip())
         elif bid == "yt-home":

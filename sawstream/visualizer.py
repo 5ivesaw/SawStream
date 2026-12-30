@@ -46,9 +46,10 @@ STYLES = (
     "HEXGRID",
 )
 
-THEMES = ("CRIMSON", "CYAN", "EMERALD", "GOLD", "VIOLET", "MONO")
+THEMES = ("CITRUS", "CRIMSON", "CYAN", "EMERALD", "GOLD", "VIOLET", "MONO")
 
 _THEME_STOPS = {
+    "CITRUS":  ((24, 61, 62), (98, 223, 188), (208, 246, 75), (255, 194, 106)),
     "CRIMSON": ((100, 8, 24), (255, 38, 62), (255, 145, 130), (255, 240, 245)),
     "CYAN":    ((8, 45, 95),  (0, 195, 255), (110, 240, 255), (235, 252, 255)),
     "EMERALD": ((8, 70, 32),  (29, 215, 96), (125, 255, 165), (235, 255, 242)),
