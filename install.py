@@ -5,6 +5,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+import importlib.util
 
 WINDOWS = sys.platform == "win32"
 HOME = Path.home()
@@ -19,24 +21,30 @@ def run(*args):
 
 def dependencies():
     missing = [tool for tool in ("mpv", "ffmpeg", "deno") if not shutil.which(tool)]
-    if not missing:
+    need_venv = importlib.util.find_spec("ensurepip") is None
+    if not missing and not need_venv:
         return
-    print("Missing tools:", ", ".join(missing), flush=True)
-    if sys.platform == "darwin" and shutil.which("brew"):
+    if missing:
+        print("Missing tools:", ", ".join(missing), flush=True)
+    if sys.platform == "darwin" and missing and shutil.which("brew"):
         run("brew", "install", *missing)
     elif sys.platform.startswith("linux"):
         sudo = ["sudo"] if os.geteuid() else []
         native = [item for item in missing if item != "deno"]
         if shutil.which("apt-get"):
-            import importlib.util
-            if not importlib.util.find_spec("ensurepip"):
+            if need_venv:
                 native.append("python3-venv")
+            if "deno" in missing and not shutil.which("npm"):
+                native.append("npm")
             if native:
                 run(*sudo, "apt-get", "install", "-y", *native)
-        elif shutil.which("pacman"):
+        elif missing and shutil.which("pacman"):
             run(*sudo, "pacman", "-S", "--needed", *missing)
-        elif native and shutil.which("dnf"):
-            run(*sudo, "dnf", "install", *native)
+        elif shutil.which("dnf"):
+            if "deno" in missing and not shutil.which("npm"):
+                native.append("npm")
+            if native:
+                run(*sudo, "dnf", "install", "-y", *native)
         if not shutil.which("deno") and shutil.which("npm"):
             run("npm", "install", "--prefix", ROOT / "runtime", "deno@2")
     else:
@@ -71,23 +79,56 @@ def launchers(scripts):
         print('Add to your shell profile: export PATH="$HOME/.local/bin:$PATH"')
 
 
+def healthy(python):
+    try:
+        return python.is_file() and subprocess.run(
+            [python, "-I", "-c", "import sys, pip; sys.exit(sys.version_info < (3, 10))"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def install(source, repair):
+    """Keep the last environment usable if a fresh install fails."""
+    ROOT.mkdir(parents=True, exist_ok=True)
+    env = ROOT / "venv"
+    scripts = env / ("Scripts" if WINDOWS else "bin")
+    python = scripts / ("python.exe" if WINDOWS else "python")
+    backup = None
+    fresh = repair or not healthy(python)
+    if fresh and (env.exists() or env.is_symlink()):
+        if Path(sys.prefix).resolve() == env.resolve():
+            sys.exit("Close SawStream and run the installer from outside its virtual environment.")
+        backup = Path(tempfile.mkdtemp(prefix="previous-", dir=ROOT)) / "venv"
+        env.rename(backup)
+    try:
+        if fresh:
+            run(sys.executable, "-I", "-m", "venv", env)
+        run(python, "-I", "-m", "pip", "install", "--no-cache-dir", "--upgrade", "--force-reinstall", *source)
+        if WINDOWS:
+            run(python, "-I", "-m", "sawstream.wintools")
+        run(python, "-I", "-m", "sawstream", "--doctor")
+        launchers(scripts)
+    except BaseException:
+        if backup:
+            if env.exists():
+                env.rename(backup.parent / "incomplete")
+            backup.rename(env)
+            print("Restored the previous SawStream environment.")
+        raise
+    if backup:
+        print("Previous environment saved at", backup)
+    return python
+
+
 def main():
     if sys.version_info < (3, 10):
         sys.exit("Install Python 3.10 or newer first.")
     if not WINDOWS:
         dependencies()
-    env = ROOT / "venv"
-    scripts = env / ("Scripts" if WINDOWS else "bin")
-    python = scripts / ("python.exe" if WINDOWS else "python")
-    if not python.exists() or (WINDOWS and subprocess.run(
-            [python, "-I", "-m", "pip", "--version"]).returncode):
-        run(sys.executable, "-m", "venv", env)
     source = ["-e", Path(__file__).resolve().parent] if "--local" in sys.argv else [ARCHIVE]
-    run(python, "-I", "-m", "pip", "install", "--no-cache-dir", "--upgrade", "--force-reinstall", *source)
-    if WINDOWS:
-        run(python, "-I", "-m", "sawstream.wintools")
-    launchers(scripts)
-    run(python, "-I", "-m", "sawstream", "--doctor")
+    python = install(source, "--repair" in sys.argv)
     if "--launch" in sys.argv:
         run(python, "-I", "-m", "sawstream")
     print("Launch with sawstream or", python, "-m sawstream")

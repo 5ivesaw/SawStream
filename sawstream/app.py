@@ -27,7 +27,7 @@ from textual.widgets import (
 )
 
 from sawstream.deck import Meter, banner, hints, track_cells
-from sawstream.scene import HomeAnimation
+from sawstream.scene import HomeAnimation, SIZE, cell_aspect, fit
 from sawstream.dialogs import Dialog, HELP
 from sawstream.artwork import idle_artwork, mini_idle_artwork
 from sawstream.background import background as _background
@@ -421,15 +421,23 @@ class SawStreamApp(App):
                               ("short", height < 30), ("tight", height < 22), ("tiny", tiny)):
             screen.set_class(enabled, name)
         usable = width - (0 if width < 68 else 2 if width < 90 else 4)
-        show_scene = usable >= 87 and not tiny
-        big = usable >= (102 if show_scene else 72)
-        wordmark = banner(9 if tiny else 68 if big else 55)
+        show_scene = usable >= 52 and height >= 12
+        compact = tiny or usable < 88
+        wordmark = banner(9 if compact else 68 if usable >= 134 else 55)
         self.query_one("#welcome", Static).update(wordmark)
-        heading = self.query_one("#heading")
         logo_width = len(wordmark.plain.splitlines()[0])
-        heading.styles.width = min(usable, logo_width + 4) if not tiny else usable
-        self.query_one("#hero").styles.align_horizontal = "left" if show_scene else "center"
-        self.query_one(HomeAnimation).display = show_scene
+        heading_width = max(26, min(40, usable // 2)) if compact else logo_width + 4
+        heading_width = heading_width if show_scene else usable
+        self.query_one("#heading").styles.width = heading_width
+        hero = self.query_one("#hero")
+        hero.styles.align_horizontal = "left" if show_scene else "center"
+        minimum = 5 if tiny else 8 if height < 22 else 10
+        available = min(64, height // 2 - 1)
+        _, rows = fit(usable - heading_width, available, SIZE, cell_aspect())
+        hero.styles.height = max(minimum, rows) if show_scene else minimum
+        animation = self.query_one(HomeAnimation)
+        animation.styles.width = max(1, usable - heading_width)
+        animation.display = show_scene
         self.query_one("#min-welcome", Static).update(banner(width - 4))
         self.query_one("#min-welcome").display = not self._visualizer_enabled and height >= 19
         self._update_hints()

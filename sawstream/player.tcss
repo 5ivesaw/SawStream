@@ -84,11 +84,11 @@ DataTable > .datatable--odd-row, DataTable > .datatable--even-row {
 .toolbar Button, .actions Button { height: 1; margin-top: 1; }
 .actions { height: 3; overflow-x: auto; }
 
-/* Home. The map has its own column so it can never overwrite the prompt. */
-#hero { height: 11; align-vertical: middle; }
-#heading { height: auto; margin-top: 1; padding: 0 2 0 2; }
+/* Home. The animation has its own column so it can never overwrite the prompt. */
+#hero { align-vertical: middle; overflow: hidden hidden; }
+#heading { height: 1fr; align-vertical: middle; padding: 0 2; }
 #welcome { height: auto; color: $ss-ink; }
-#home-animation { width: 1fr; height: 1fr; margin-top: 1; }
+#home-animation { width: 1fr; height: 1fr; }
 #home-search {
     width: 100%; height: 3; margin-top: 1; align-vertical: middle;
     border: round #425056; padding: 0 1;
@@ -161,12 +161,9 @@ Screen.narrow .toolbar Button { min-width: 3; padding: 0 1; }
 Screen.narrow #min-thumb { display: none; }
 Screen.narrow #min-meta { margin-left: 0; }
 Screen.short #np-top { margin-top: 0; }
-Screen.short #hero { height: 10; }
 Screen.short #queue-actions #q-shuffle, Screen.short #queue-actions #q-del { margin-top: 0; }
 Screen.tight #library Button { margin-bottom: 0; }
-Screen.tight #hero { height: 8; }
 Screen.tight #home-search, Screen.tight #heading { margin-top: 0; }
-Screen.tiny #hero { height: 5; }
 Screen.tiny #queue-actions #q-save { display: none; }
 Screen.tiny #home-search, Screen.tiny #heading { margin-top: 0; }
 Screen.tiny #np-top { height: 8; }

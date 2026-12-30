@@ -6,7 +6,7 @@ from unittest.mock import patch, Mock
 
 from PIL import Image
 
-from sawstream import mirrors, wintools, scene
+from sawstream import kitty, mirrors, wintools, scene
 
 
 class RepairTests(unittest.TestCase):
@@ -58,23 +58,38 @@ class RepairTests(unittest.TestCase):
             self.assertEqual(locate.call_count, 4)
             self.assertIn("MPV Player", os.environ["PATH"])
 
-    def test_animation_banks(self):
-        for width, height in scene.SIZES:
-            data = scene._bank(width, height)
-            size = width * height * 4
-            self.assertEqual(len(data), scene.COUNT * size)
-            self.assertTrue(all(32 <= char < 127 for char in data[::4]))
-            frames = {data[i:i + size] for i in range(0, len(data), size)}
-            self.assertEqual(len(frames), scene.COUNT)
+    def test_native_animation_matches_gif(self):
+        import base64
+        import zlib
+        count = 0
+        for frame, duration in scene._frames(scene.SOURCE):
+            self.assertEqual(frame.size, scene.SIZE)
+            self.assertEqual(duration, 30)
+            if count in (0, 1, 54):
+                code = kitty.upload(234, frame, count == 0, duration)
+                chunks = [chunk.split(";")[1] for chunk in code.split("\033\\") if ";" in chunk]
+                self.assertTrue(all(len(chunk) <= 4096 for chunk in chunks))
+                rgb = zlib.decompress(base64.b64decode("".join(chunks)))
+                self.assertTrue(rgb == frame.convert("RGB").tobytes())
+                self.assertIn("z=30", code)
+            count += 1
+        self.assertEqual(count, 55)
+
+    def test_fit_preserves_aspect_and_bounds(self):
+        for w, h in ((23, 5), (48, 10), (115, 20), (230, 38)):
+            for aspect in (1.7, 2.0, 2.4):
+                cols, rows = scene.fit(w, h, scene.SIZE, aspect)
+                self.assertTrue(0 < cols <= w and 0 < rows <= h)
+                self.assertAlmostEqual(cols / aspect * 367 / 1032, rows, delta=.51)
 
     def test_local_gif_frames(self):
         with TemporaryDirectory() as directory:
             a, b = [Image.new("RGB", (10, 10), color) for color in ("white", "black")]
             path = Path(directory, "home.gif")
-            a.save(path, save_all=True, append_images=[b], duration=100)
-            frames = scene._gif(path, 34, 7)
-            self.assertEqual(len(frames), 12)
-            self.assertNotEqual(frames[0][0].text, frames[6][0].text)
+            a.save(path, save_all=True, append_images=[b], duration=[60, 150])
+            frames = [(scene._braille(im, 34, 7), delay) for im, delay in scene._frames(path)]
+            self.assertEqual([delay for _, delay in frames], [60, 150])
+            self.assertNotEqual(frames[0][0][0].text, frames[1][0][0].text)
 
 
 class StreamTests(unittest.TestCase):

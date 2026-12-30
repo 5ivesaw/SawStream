@@ -8,7 +8,8 @@ from rich.cells import cell_len
 from sawstream.app import SawStreamApp
 from sawstream.artwork import idle_artwork
 from sawstream.deck import banner
-from sawstream.scene import HomeAnimation, _prepared
+from sawstream.scene import HomeAnimation, _center, fit, SIZE
+from sawstream.kitty import placeholders
 from sawstream.storage import DEFAULT_SETTINGS
 
 
@@ -19,7 +20,7 @@ class ArtworkTests(unittest.TestCase):
         lines = idle_artwork().plain.splitlines()
         self.assertEqual([cell_len(line) for line in lines], [22] * 9)
         for grid, cols, rows in (((46, 8), 49, 9), ((28, 5), 31, 7)):
-            frame = _prepared(grid, 0, cols, rows)
+            frame = _center(placeholders(509, *grid), cols, rows)
             self.assertEqual([line.cell_length for line in frame], [cols] * rows)
 
 
@@ -71,15 +72,34 @@ class InterfaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one("#offline-table").border_subtitle, "0 files")
             self.assertEqual(str(app.query_one("#status-bar").render()), "Queue saved")
 
-    async def test_start_at_selection_and_resize_during_playback(self):
+    @patch("sawstream.scene.cell_aspect", return_value=2.0)
+    async def test_start_at_selection_and_resize_during_playback(self, _aspect):
         app = self.app
         async with app.run_test(size=(124, 24)) as pilot:
             animation = app.query_one(HomeAnimation)
             self.assertTrue(animation.display)
             self.assertIsNotNone(animation._grid)
+            for width, height in ((189, 41), (80, 24), (45, 16), (124, 24)):
+                await pilot.resize_terminal(width, height)
+                for _ in range(30):
+                    await pilot.pause(.04)
+                    if (app.query_one("#shortcuts").region.right == width
+                            and animation.display == (width != 45)
+                            and (width == 45 or animation._grid == fit(*animation.size, SIZE, 2.0))):
+                        break
+                if width == 45:
+                    self.assertFalse(animation.display)
+                else:
+                    self.assertTrue(animation.display)
+                    self.assertEqual(animation._grid, fit(*animation.size, SIZE, 2.0))
+                    self.assertLessEqual(animation.region.bottom, app.query_one("#queue-table").region.y)
+                    self.assertLessEqual(app.query_one("#home-search").region.right, animation.region.x)
+                    if width == 189:
+                        self.assertGreater(animation._grid[0], 90)
+            animation._ends = [30, 60, 90]
             with patch("sawstream.scene.monotonic", return_value=animation._started + .125):
                 animation.advance()
-                self.assertEqual(animation.index, 7)
+                self.assertEqual(animation.index, 1)
             with patch.object(app, "_load_track") as start:
                 await pilot.press("down", "shift+enter")
                 start.assert_called_once()

@@ -34,7 +34,7 @@ jobs:
         if: runner.os == 'Windows' && matrix.python == '3.14'
         run: |
           if (-not (Get-Command deno -ErrorAction SilentlyContinue)) { choco install deno -y }
-          python install.py --local
+          python install.py --local --repair
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Push-Location $env:RUNNER_TEMP
           & "$env:LOCALAPPDATA\SawStream\bin\sawstream.cmd" --doctor
