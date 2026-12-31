@@ -1,4 +1,4 @@
 """SawStream — Offline-First Terminal Media Hub by 5saw."""
 
-__version__ = "2.7.4"
+__version__ = "2.8.0"
 __author__ = "5saw (5ivesaw)"

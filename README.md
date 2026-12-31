@@ -42,6 +42,7 @@ SawStream/
 ├── sawstream/
 │   ├── app.py        # Textual TUI, live equalizer, keybindings & deck controls
 │   ├── deck.py       # Wordmark, timeline and volume controls
+│   ├── cinema.py     # TV guides, watchlist and local video resume
 │   ├── scene.py      # Home animation and local GIF reader
 │   ├── animation.dat # Packed animation samples
 │   ├── pulse.py      # Track timing and loudness response
@@ -94,6 +95,18 @@ The installer uses WinGet, Homebrew, apt, pacman or dnf where available. Linux c
 The deck and Lite player use mpv named pipes on Windows and Unix sockets elsewhere. Linux desktop controls require MPRIS and live visualization uses PulseAudio or PipeWire. Anime and movie streaming need optional `ani-cli` and `lobster` executables on PATH. Catalog searches work without them. **Where to watch** opens a JustWatch search in the browser for the selected title. Set `SAWSTREAM_REGION` to a supported two-letter country code to change the default US catalog.
 
 The installer checks existing MPV Player and WinGet folders, even if PATH has not refreshed. To see the exact interpreter, package and mpv in use, run `sawstream --doctor`. If another launcher takes precedence, use `& "$env:LOCALAPPDATA\SawStream\bin\sawstream.cmd"`.
+
+## Movies and TV
+
+Press **5** for Movies. Choose **TV** to search for a show, then press **Enter** to open its episode guide. Search within the guide for a name or a season such as `S02`. **Back** returns to the previous results. TV data comes from [TVmaze](https://www.tvmaze.com/) with Cinemeta fallback when an IMDb identifier is available.
+
+![SawStream showing the episode guide, season filter and playback options](docs/movies.png)
+
+- **± Watchlist** adds or removes the selected movie or series. The list stays on this device and opens offline.
+- **Files** finds videos under `~/Videos/Movies`, including nested seasons. For automatic matching, name files like `Show Name/Season 1/S01E02 Title.mkv` or `Film Name (2024).mp4`.
+- **Continue** lists local videos with a saved position, most recent first. Quit mpv with **q** to save progress. **Subs** sets the preferred language for local playback and Lobster.
+- **Providers** opens a regional JustWatch search. Watch opens that search automatically when no local file or Lobster installation is available.
+- With [Lobster](https://github.com/justchokingaround/lobster) installed, **Quality** sets the requested stream resolution and **Lobster history** opens its separate resume menu. For online TV, select the episode in the helper. Lobster controls its own providers, subtitle availability and downloads.
 
 ## Music and gaming
 

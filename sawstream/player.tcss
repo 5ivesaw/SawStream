@@ -201,3 +201,8 @@ Screen.slim #np-controls { overflow-x: auto; }
 #offline-delete:hover, #offline-delete:focus, #dock-back:hover, #dock-back:focus {
     background: $ss-amber; color: $ss-black;
 }
+
+#movie-back { display: none; }
+#tab-movies .toolbar { overflow-x: auto; }
+#tab-movies .toolbar Input { min-width: 18; }
+#tab-movies Button { min-width: 3; padding: 0 1; }

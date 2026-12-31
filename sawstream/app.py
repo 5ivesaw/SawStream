@@ -26,6 +26,7 @@ from textual.widgets import (
     TabPane,
 )
 
+from sawstream import cinema
 from sawstream.deck import Meter, banner, hints, track_cells
 from sawstream.scene import HomeAnimation, SIZE, cell_aspect, fit
 from sawstream.dialogs import Dialog, HELP
@@ -195,6 +196,13 @@ class SawStreamApp(App):
         self.music_rows = []
         self.anime_rows = []
         self.movie_rows = []
+        self._movie_mode = "catalog"
+        self._movie_items = []
+        self._movie_source = ""
+        self._series = None
+        for key, options in (("movie_quality", cinema.QUALITY), ("movie_subs", cinema.SUBS)):
+            if self.settings.get(key) not in tuple(options):
+                self.settings[key] = "Auto"
         self.offline_rows = []
 
         self.scrape_data: dict | None = None
@@ -331,11 +339,20 @@ class SawStreamApp(App):
                 with Horizontal(classes="toolbar"):
                     yield Input(placeholder="Search movies or TV shows", id="movie-input")
                     yield Button("Search", id="movie-search", classes="primary")
-                    yield Button("Trending", id="movie-home")
+                    yield Button("Trending", id="movie-catalog")
+                    yield Button("TV", id="movie-tv")
+                    yield Button("Watchlist", id="movie-list")
+                    yield Button("Files", id="movie-local")
+                    yield Button("Continue", id="movie-resume")
                 yield DataTable(id="movie-table", cursor_type="row")
                 with Horizontal(classes="actions"):
+                    yield Button("Back", id="movie-back")
                     yield Button("▶ Watch", id="movie-stream", classes="primary")
-                    yield Button("Where to watch", id="movie-where")
+                    yield Button("± Watchlist", id="movie-bookmark")
+                    yield Button("Providers", id="movie-where")
+                    yield Button("Subs " + self.settings["movie_subs"], id="movie-subs")
+                    yield Button("Quality " + self.settings["movie_quality"], id="movie-quality")
+                    yield Button("Lobster history", id="movie-history")
                     yield Button(self._lbl("auto_save_movies", "SAVE MOVIE"), id="ctl-save-movies", classes="on" if self.settings["auto_save_movies"] else "")
 
             with TabPane("6 Offline", id="tab-offline"):
@@ -485,17 +502,19 @@ class SawStreamApp(App):
         elif self._active_track and not self.is_loading_track:
             self.mpv.seek_absolute(event.value)
 
-    def _layout_lists(self, width):
+    def _layout_lists(self, width, only=None):
         layouts = {
             "yt": (("Title", 55), ("Channel", 31), ("Time", 14)),
             "music": (("Track", 55), ("Artist", 31), ("Time", 14)),
             "anime": (("Title", 50), ("Episodes", 14), ("Score", 12), ("Status", 24)),
-            "movie": (("Title", 48), ("Year", 12), ("Rating", 14), ("Genre", 26)),
+            "movie": self._movie_columns(),
             "offline": (("Type", 15), ("Title", 67), ("Size", 18)),
             "scrape": (("Section", 16), ("Playlist", 24), ("Title", 46), ("Time", 14)),
             "mirror": (("Service", 22), ("Endpoint", 42), ("Status", 19), ("Latency", 17)),
         }
         for name, layout in layouts.items():
+            if only and only != name:
+                continue
             table = self.query_one(f"#{name}-table", DataTable)
             rows = [table.get_row_at(i) for i in range(table.row_count)]
             selected = table.cursor_row
@@ -566,6 +585,9 @@ class SawStreamApp(App):
             "scrape-table": "Channel", "mirror-table": "Mirror health",
         }.items():
             self.query_one(f"#{selector}").border_title = label
+        if not shutil.which("lobster"):
+            for selector in ("#movie-history", "#movie-quality", "#ctl-save-movies"):
+                self.query_one(selector).display = False
         self._layout_deck(self.size)
         self._show_volume(self.mpv.initial_volume)
         if not self.minimal_mode:
@@ -1138,8 +1160,143 @@ class SawStreamApp(App):
         await self._catalog_results("anime", query, fetch_anime_feed)
 
     @work(group="movies", exclusive=True)
-    async def load_movies(self, query: str):
-        await self._catalog_results("movie", query, fetch_movies_feed)
+    async def load_movies(self, query="", mode="catalog", series=None):
+        table = self.query_one("#movie-table", DataTable)
+        table.border_subtitle = "Loading…"
+        try:
+            if mode == "catalog":
+                feed, source = await _background(fetch_movies_feed, query)
+                rows = [cinema.Entry(*row) for row in feed]
+            elif mode == "tv":
+                feed, source = await _background(cinema.tv_feed, query)
+                rows = [cinema.Entry(*row[:4], row[0], show_id=row[4]) for row in feed]
+            elif mode == "episodes":
+                feed, source = await _background(cinema.tv_feed, series.show_id, episodes=True)
+                rows = [cinema.Entry(*row[:4], series.query) for row in feed]
+                source = f"{series.title} · {source}"
+            elif mode == "list":
+                rows, source = cinema.watchlist(), "Watchlist"
+            else:
+                rows = await _background(cinema.local_entries, MOVIE_DIR, mode == "resume")
+                source = "Continue watching" if mode == "resume" else str(MOVIE_DIR)
+        except (OSError, ValueError, TypeError) as exc:
+            table.border_subtitle = _cell(f"Could not load titles · {exc}")
+            return
+        self._movie_mode = mode
+        self._series = series
+        self._movie_source = source
+        self._movie_items = rows
+        search = self.query_one("#movie-input", Input)
+        search.placeholder = {"tv": "Search TV shows", "episodes": "Filter season or episode (S02)",
+                              "catalog": "Search movies or TV"}.get(mode, "Filter these titles")
+        self._render_movies(query if mode not in ("catalog", "tv") else "")
+        if self.query_one("#tabs").active == "tab-movies" and not search.has_focus:
+            table.focus()
+
+    def _render_movies(self, query=""):
+        table = self.query_one("#movie-table", DataTable)
+        needle = query.strip().casefold()
+        self.movie_rows = [row for row in self._movie_items if needle in " ".join(row.cells).casefold()]
+        table.clear()
+        mode = self._movie_mode
+        table.border_title = {"tv": "TV shows", "episodes": "Episodes", "list": "Watchlist",
+                              "local": "Local videos", "resume": "Continue watching"}.get(mode, "Movies & TV")
+        table.border_subtitle = _cell(f"{len(self.movie_rows)} results · {self._movie_source}")
+        self.query_one("#movie-back").display = mode == "episodes"
+        self.query_one("#movie-bookmark").display = mode not in ("local", "resume")
+        self.query_one("#movie-stream", Button).label = "Episodes" if mode == "tv" else "▶ Watch"
+        for name in ("catalog", "tv", "list", "local", "resume"):
+            self.query_one("#movie-" + name).set_class(mode == name, "on")
+        self._layout_lists(table.size.width or self.size.width - 4, only="movie")
+        table.add_rows(tuple(map(_cell, row.cells)) for row in self.movie_rows)
+
+    def _movie_columns(self):
+        if self._movie_mode in ("local", "resume"):
+            return (("File", 54), ("Resume", 15), ("Size", 17), ("Type", 14))
+        if self._movie_mode == "episodes":
+            return (("Episode", 47), ("Air date", 21), ("Rating", 14), ("Length", 18))
+        return (("Title", 48), ("Year", 12), ("Rating", 14), ("Genre", 26))
+
+    def _search_movies(self, query):
+        if self._movie_mode in ("catalog", "tv"):
+            self.load_movies(query, self._movie_mode)
+        else:
+            self._render_movies(query)
+        self.query_one("#movie-table").focus()
+
+    def _selected_movie(self):
+        index = self.query_one("#movie-table", DataTable).cursor_row
+        return self.movie_rows[index] if 0 <= index < len(self.movie_rows) else None
+
+    def _movie_action(self, action):
+        search = self.query_one("#movie-input", Input)
+        if action in ("catalog", "tv", "local", "list", "resume", "back"):
+            value = search.value.strip() if action == "tv" and self._movie_mode == "catalog" else ""
+            if action == "back":
+                action, value = self._movie_previous
+            search.value = value
+            self.load_movies(value, action)
+        elif action == "search":
+            self._search_movies(search.value.strip())
+        elif action == "history":
+            self.launch_movie(None)
+        elif action in ("quality", "subs"):
+            choices = cinema.QUALITY if action == "quality" else tuple(cinema.SUBS)
+            key = "movie_" + action
+            current = self.settings.get(key, "Auto")
+            value = choices[(choices.index(current) + 1) % len(choices)]
+            self.settings[key] = value
+            save_settings({**self.settings, "auto_save_music": self._saved_preference})
+            self.query_one("#movie-" + action, Button).label = f"{action.title()} {value}"
+        elif row := self._selected_movie():
+            if action == "bookmark":
+                item = self._series or row
+                try:
+                    added = cinema.toggle(item)
+                except OSError as error:
+                    self.set_status(f"Watchlist unavailable · {error}")
+                    return
+                self.set_status(("Added to watchlist · " if added else "Removed from watchlist · ") + item.query)
+                if self._movie_mode == "list":
+                    self.load_movies(search.value, "list")
+            elif action == "where":
+                self._where_to_watch(row.query)
+            elif action == "stream":
+                if row.show_id:
+                    self._movie_previous = self._movie_mode, search.value
+                    search.value = ""
+                    self.load_movies("", "episodes", row)
+                elif row.path:
+                    self._play_movie_file(row.path)
+                else:
+                    episode = row.title.split()[0] if self._series else ""
+                    self._resolve_movie(row.query, self._series.year if self._series else row.year, episode)
+        elif action == "where" and search.value.strip():
+            self._where_to_watch(search.value.strip())
+        else:
+            self.set_status("Select a title first")
+
+    @work(group="movie-play", exclusive=True)
+    async def _resolve_movie(self, title, year, episode):
+        local = await _background(cinema.match_local, MOVIE_DIR, title, year, episode)
+        if local:
+            self._play_movie_file(local)
+        else:
+            if episode:
+                self.set_status(f"Select {episode} in the provider")
+            self.launch_movie(title, checked=True)
+
+    def _play_movie_file(self, path):
+        try:
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            cmd = ["mpv.exe" if os.name == "nt" else "mpv",
+                   *cinema.player_args(path, self.settings["movie_subs"])]
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.set_status(f"Watching · {path.name} · Quit mpv to save progress")
+        except OSError as error:
+            self.set_status(f"Cannot open video · {error}")
+
 
     async def _catalog_results(self, kind, query, fetch):
         table = self.query_one(f"#{kind}-table", DataTable)
@@ -1541,22 +1698,26 @@ class SawStreamApp(App):
         cmd.append(" " + title if title.startswith("-") else title)
         self._run_helper(cmd, ANIME_DIR)
 
-    def launch_movie(self, title: str) -> None:
-        local = find_offline_file(MOVIE_DIR, exact_title=title)
-        if local:
-            subprocess.Popen(["mpv.exe" if os.name == "nt" else "mpv", "--no-terminal", "--really-quiet", local], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.set_status(f"[OFFLINE MOVIE] {Path(local).name}")
-            return
-        MOVIE_DIR.mkdir(parents=True, exist_ok=True)
+    def launch_movie(self, title: str | None, *, checked=False) -> None:
+        if title and not checked:
+            local = cinema.match_local(MOVIE_DIR, title)
+            if local:
+                self._play_movie_file(local)
+                return
         helper = shutil.which("lobster")
         if not helper:
-            self.set_status("Install lobster or choose WHERE TO WATCH")
+            if title:
+                self._where_to_watch(title)
+            else:
+                self.set_status("Lobster history requires lobster · Use Continue for local files")
             return
-        cmd = [helper]
-        if self.settings.get("auto_save_movies"):
-            cmd.append("-d")
-        # End option parsing so -d cannot consume the title as a directory.
-        cmd.extend(["--", title])
+        try:
+            MOVIE_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self.set_status(f"Movie folder unavailable · {error}")
+            return
+        cmd = cinema.helper_args(helper, title, self.settings["movie_quality"],
+                                 self.settings["movie_subs"], self.settings.get("auto_save_movies"))
         self._run_helper(cmd, MOVIE_DIR)
 
     # --- ACTIONS ---
@@ -1728,7 +1889,9 @@ class SawStreamApp(App):
             self.replace_queue([track])
 
     def _play_offline_item(self, item: dict) -> None:
-        if item["kind"] == "MUSIC":
+        if item["kind"] == "MOVIE":
+            self._play_movie_file(Path(item["local_path"]))
+        elif item["kind"] == "MUSIC":
             self.replace_queue([item])
         else:
             subprocess.Popen(["mpv.exe" if os.name == "nt" else "mpv", "--no-terminal", "--really-quiet", item["local_path"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1778,7 +1941,7 @@ class SawStreamApp(App):
 
     @on(Input.Submitted, "#movie-input")
     def on_movie_submit(self, event: Input.Submitted):
-        self.load_movies(event.value.strip())
+        self._search_movies(event.value.strip())
         self._focus_results()
 
     @on(Input.Submitted, "#scrape-input")
@@ -1899,9 +2062,11 @@ class SawStreamApp(App):
             else:
                 row = self.query_one("#music-table", DataTable).cursor_row
                 self._play_feed_row(self.music_rows[row], append=bid == "music-queue")
-        elif bid in ("anime-where", "movie-where"):
-            kind = bid.split("-")[0]
-            rows = self.anime_rows if kind == "anime" else self.movie_rows
+        elif bid and bid.startswith("movie-"):
+            self._movie_action(bid[6:])
+        elif bid == "anime-where":
+            kind = "anime"
+            rows = self.anime_rows
             index = self.query_one(f"#{kind}-table", DataTable).cursor_row
             title = rows[index][4] if 0 <= index < len(rows) else self.query_one(f"#{kind}-input", Input).value.strip()
             if title:
@@ -1917,15 +2082,6 @@ class SawStreamApp(App):
             t = self.query_one("#anime-table", DataTable)
             if self.anime_rows and t.cursor_row < len(self.anime_rows):
                 self.launch_anime(self.anime_rows[t.cursor_row][4], dub=(bid == "anime-dub"))
-        elif bid == "movie-search":
-            self.load_movies(self.query_one("#movie-input", Input).value.strip())
-        elif bid == "movie-home":
-            self.query_one("#movie-input", Input).value = ""
-            self.load_movies("")
-        elif bid == "movie-stream":
-            t = self.query_one("#movie-table", DataTable)
-            if self.movie_rows and t.cursor_row < len(self.movie_rows):
-                self.launch_movie(self.movie_rows[t.cursor_row][4])
         elif bid == "offline-rescan":
             self.scan_library()
         elif bid == "offline-play":
@@ -1990,7 +2146,7 @@ class SawStreamApp(App):
         elif tid == "anime-table" and idx < len(self.anime_rows):
             self.launch_anime(self.anime_rows[idx][4])
         elif tid == "movie-table" and idx < len(self.movie_rows):
-            self.launch_movie(self.movie_rows[idx][4])
+            self._movie_action("stream")
         elif tid == "offline-table" and idx < len(self.offline_rows):
             self._play_offline_item(self.offline_rows[idx])
         elif tid == "scrape-table" and idx < len(self.scrape_rows):
