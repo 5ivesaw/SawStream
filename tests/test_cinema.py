@@ -65,6 +65,47 @@ class CinemaTests(unittest.TestCase):
         watched = cinema.local_entries(self.root, continuing=True)
         self.assertEqual([(entry.path, entry.year) for entry in watched], [(path, "1:12")])
 
+    def test_series_guide_matches_nested_folders_and_resume(self):
+        folder = self.root / "TV" / "Example (2020)" / "Season 1"
+        folder.mkdir(parents=True)
+        episode = folder / "S01E01 Pilot.mkv"
+        episode.write_bytes(b"local")
+        (self.root / "Example.S01E01.avi").write_bytes(b"other")
+        cinema.player_args(episode, "Auto")
+        (cinema.resume_dir(episode) / "saved").write_text("start=75.0\n")
+        series = cinema.Entry("Example", "2020", "8", "Drama", "Example", "20")
+        feed = [("S01E01  Pilot", "2020", "7", "42 min", "S01E01"),
+                ("S01E02  Later", "2020", "8", "45 min", "S01E02")]
+        first, second = cinema.guide(self.root, series, feed)
+        self.assertEqual(first.path, episode)
+        self.assertEqual(first.label, "↻ 1:15")
+        self.assertIsNone(second.path)
+        self.assertEqual(second.label, "45 min")
+
+    def test_season_stops_at_missing_or_ambiguous_files(self):
+        def video(name):
+            path = self.root / name
+            path.write_bytes(b"test")
+            return path
+        first = video("Show.S01E09.mkv")
+        second = video("Show_s1e10_Title.mp4")
+        video("Show.S01E12.mkv")
+        video("Another.S01E11.mkv")
+        video("Show.S02E11.mkv")
+        self.assertEqual(cinema.season_files(self.root, first), [first, second])
+        third = video("Show S01E11.mkv")
+        self.assertEqual(cinema.season_files(self.root, first)[:3], [first, second, third])
+        video("Show.S01E11.mp4")
+        self.assertEqual(cinema.season_files(self.root, first), [first, second])
+        self.assertIsNone(cinema.match_local(self.root, "Show", episode="S01E11"))
+        args = cinema.player_args(first, "Off", [second])
+        self.assertIn("--sid=no", args)
+        self.assertEqual(args.count("--{"), 2)
+        self.assertEqual(args.count("--}"), 2)
+        self.assertLess(args.index(str(first)), args.index(str(second)))
+        for file in (first, second):
+            self.assertIn(f"--watch-later-dir={cinema.resume_dir(file)}", args)
+
     def test_helper_options_precede_history_or_query(self):
         self.assertEqual(cinema.helper_args("lobster", None, "720", "Off"),
                          ["lobster", "-q", "720", "-n", "-c"])
@@ -100,3 +141,25 @@ class MovieInterfaceTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(app, "_resolve_movie") as resolve:
                     app._movie_action("stream")
                     resolve.assert_called_once_with("Example", "2012", "S02E01")
+
+    async def test_play_season_and_refresh_resume(self):
+        from sawstream.app import SawStreamApp
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cinema, "CONFIG_DIR", Path(tmp) / "data"), \
+                patch("sawstream.app.MOVIE_DIR", Path(tmp)), \
+                patch("sawstream.desktop.DesktopPlayer.connect"):
+            first, second = [Path(tmp, f"Series.S01E0{i}.mp4") for i in (1, 2)]
+            for path in (first, second):
+                path.write_bytes(b"test")
+            app = SawStreamApp(save=False)
+            async with app.run_test(size=(124, 28)):
+                await app.load_movies("", "local").wait()
+                self.assertTrue(app.query_one("#movie-season").display)
+                with patch.object(app, "_play_movie_file") as play:
+                    await app._play_season(first).wait()
+                    play.assert_called_once_with(first, [second])
+                cinema.resume_dir(second).mkdir(parents=True)
+                (cinema.resume_dir(second) / "saved").write_text("start=125.0\n")
+                await app._observe_video(Mock(returncode=0)).wait()
+                self.assertEqual(app.movie_rows[1].year, "2:05")
+                self.assertEqual(app._selected_movie().path, first)

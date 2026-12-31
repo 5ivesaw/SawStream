@@ -198,6 +198,7 @@ class SawStreamApp(App):
         self.movie_rows = []
         self._movie_mode = "catalog"
         self._movie_items = []
+        self._episode_feed = []
         self._movie_source = ""
         self._series = None
         for key, options in (("movie_quality", cinema.QUALITY), ("movie_subs", cinema.SUBS)):
@@ -348,6 +349,7 @@ class SawStreamApp(App):
                 with Horizontal(classes="actions"):
                     yield Button("Back", id="movie-back")
                     yield Button("▶ Watch", id="movie-stream", classes="primary")
+                    yield Button("Play season", id="movie-season")
                     yield Button("± Watchlist", id="movie-bookmark")
                     yield Button("Providers", id="movie-where")
                     yield Button("Subs " + self.settings["movie_subs"], id="movie-subs")
@@ -1172,7 +1174,7 @@ class SawStreamApp(App):
                 rows = [cinema.Entry(*row[:4], row[0], show_id=row[4]) for row in feed]
             elif mode == "episodes":
                 feed, source = await _background(cinema.tv_feed, series.show_id, episodes=True)
-                rows = [cinema.Entry(*row[:4], series.query) for row in feed]
+                rows = await _background(cinema.guide, MOVIE_DIR, series, feed)
                 source = f"{series.title} · {source}"
             elif mode == "list":
                 rows, source = cinema.watchlist(), "Watchlist"
@@ -1184,6 +1186,7 @@ class SawStreamApp(App):
             return
         self._movie_mode = mode
         self._series = series
+        self._episode_feed = feed if mode == "episodes" else []
         self._movie_source = source
         self._movie_items = rows
         search = self.query_one("#movie-input", Input)
@@ -1203,6 +1206,9 @@ class SawStreamApp(App):
                               "local": "Local videos", "resume": "Continue watching"}.get(mode, "Movies & TV")
         table.border_subtitle = _cell(f"{len(self.movie_rows)} results · {self._movie_source}")
         self.query_one("#movie-back").display = mode == "episodes"
+        self.query_one("#movie-season").display = any(
+            row.path and cinema.EPISODE.search(row.path.stem.replace("_", " ")) for row in self.movie_rows
+        )
         self.query_one("#movie-bookmark").display = mode not in ("local", "resume")
         self.query_one("#movie-stream", Button).label = "Episodes" if mode == "tv" else "▶ Watch"
         for name in ("catalog", "tv", "list", "local", "resume"):
@@ -1214,7 +1220,7 @@ class SawStreamApp(App):
         if self._movie_mode in ("local", "resume"):
             return (("File", 54), ("Resume", 15), ("Size", 17), ("Type", 14))
         if self._movie_mode == "episodes":
-            return (("Episode", 47), ("Air date", 21), ("Rating", 14), ("Length", 18))
+            return (("Episode", 47), ("Air date", 21), ("Rating", 14), ("Local / min", 18))
         return (("Title", 48), ("Year", 12), ("Rating", 14), ("Genre", 26))
 
     def _search_movies(self, query):
@@ -1261,6 +1267,11 @@ class SawStreamApp(App):
                     self.load_movies(search.value, "list")
             elif action == "where":
                 self._where_to_watch(row.query)
+            elif action == "season":
+                if row.path:
+                    self._play_season(row.path)
+                else:
+                    self.set_status("Select an episode saved on this device")
             elif action == "stream":
                 if row.show_id:
                     self._movie_previous = self._movie_mode, search.value
@@ -1286,17 +1297,56 @@ class SawStreamApp(App):
                 self.set_status(f"Select {episode} in the provider")
             self.launch_movie(title, checked=True)
 
-    def _play_movie_file(self, path):
+    @work(group="movie-play", exclusive=True)
+    async def _play_season(self, path):
+        try:
+            paths = await _background(cinema.season_files, MOVIE_DIR, path)
+            if len(paths) < 2:
+                self.set_status("No consecutive local episodes found · Use Watch for one file")
+                return
+            self._play_movie_file(path, paths[1:])
+        except OSError as error:
+            self.set_status(f"Cannot read season · {error}")
+
+    def _play_movie_file(self, path, following=()):
         try:
             if not path.is_file():
                 raise FileNotFoundError(path)
             cmd = ["mpv.exe" if os.name == "nt" else "mpv",
-                   *cinema.player_args(path, self.settings["movie_subs"])]
-            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.set_status(f"Watching · {path.name} · Quit mpv to save progress")
+                   *cinema.player_args(path, self.settings["movie_subs"], following)]
+            process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._observe_video(process)
+            label = f"Playing {len(following) + 1} episodes" if following else "Watching"
+            self.set_status(f"{label} · {path.name} · Quit mpv to save progress")
         except OSError as error:
             self.set_status(f"Cannot open video · {error}")
 
+
+    @work(group="video-progress")
+    async def _observe_video(self, process):
+        # Poll without blocking the UI or keeping the app alive on exit.
+        while process.poll() is None:
+            await asyncio.sleep(.5)
+        if process.returncode:
+            self.set_status(f"Video player exited with code {process.returncode}")
+            return
+        mode, previous = self._movie_mode, self._movie_items
+        if mode == "episodes":
+            rows = await _background(cinema.guide, MOVIE_DIR, self._series, self._episode_feed)
+        elif mode in ("local", "resume"):
+            rows = await _background(cinema.local_entries, MOVIE_DIR, mode == "resume")
+        else:
+            return
+        if previous is not self._movie_items:
+            return
+        selected = self._selected_movie()
+        self._movie_items = rows
+        self._render_movies(self.query_one("#movie-input", Input).value)
+        if selected and selected.path:
+            for index, row in enumerate(self.movie_rows):
+                if row.path == selected.path:
+                    self.query_one("#movie-table", DataTable).move_cursor(row=index)
+                    break
 
     async def _catalog_results(self, kind, query, fetch):
         table = self.query_one(f"#{kind}-table", DataTable)

@@ -104,6 +104,7 @@ Press **5** for Movies. Choose **TV** to search for a show, then press **Enter**
 
 - **± Watchlist** adds or removes the selected movie or series. The list stays on this device and opens offline.
 - **Files** finds videos under `~/Videos/Movies`, including nested seasons. For automatic matching, name files like `Show Name/Season 1/S01E02 Title.mkv` or `Film Name (2024).mp4`.
+- **Play season** starts at the selected file and plays consecutive episodes of that show in the same folder and season. A gap or duplicate episode number stops the playlist. Use **Watch** to play just one episode. The TV guide marks matching files as **Local** or shows their saved position.
 - **Continue** lists local videos with a saved position, most recent first. Quit mpv with **q** to save progress. **Subs** sets the preferred language for local playback and Lobster.
 - **Providers** opens a regional JustWatch search. Watch opens that search automatically when no local file or Lobster installation is available.
 - With [Lobster](https://github.com/justchokingaround/lobster) installed, **Quality** sets the requested stream resolution and **Lobster history** opens its separate resume menu. For online TV, select the episode in the helper. Lobster controls its own providers, subtitle availability and downloads.

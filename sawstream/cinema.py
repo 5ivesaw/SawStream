@@ -157,9 +157,10 @@ def progress(path):
     return 0, 0
 
 
-def local_entries(root, continuing=False, *, positions=True):
+def local_entries(root, continuing=False, *, positions=True, recursive=True):
     items = []
-    for path in root.rglob("*"):
+    paths = root.rglob("*") if recursive else root.glob("*")
+    for path in paths:
         if path.suffix.lower() not in VIDEO_EXTS or path.is_symlink() or path.name.startswith("."):
             continue
         try:
@@ -181,41 +182,112 @@ def local_entries(root, continuing=False, *, positions=True):
     return [entry for _, entry in items]
 
 
-def match_local(root, title, year="", episode=""):
-    def normalize(value):
-        return re.sub(r"[\W_]+", " ", value.casefold()).strip()
-    matches = []
-    target = normalize(title)
-    if not target or (episode and not EPISODE.fullmatch(episode)):
+def _normalize(value):
+    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
+
+
+def _identity(root, path):
+    """Parse a series name and a numeric episode without guessing from a title."""
+    match = EPISODE.search(path.stem.replace("_", " "))
+    if not match:
         return None
-    for item in local_entries(root, positions=False):
-        path = item.path
-        stem = path.stem
-        if episode:
-            match = EPISODE.search(stem.replace("_", " "))
-            if not match or tuple(map(int, match.groups())) != tuple(map(int, EPISODE.fullmatch(episode).groups())):
-                continue
-            stem = stem[:match.start()]
-            if not normalize(stem):
-                stem = path.relative_to(root).parts[0]
-        name = normalize(stem)
-        if year.isdigit() and name == target + " " + year:
-            return path
-        if name == target:
-            matches.append(path)
+    name = _normalize(path.stem[:match.start()])
+    if not name:
+        for parent in reversed(path.relative_to(root).parts[:-1]):
+            candidate = _normalize(parent)
+            if candidate and not re.fullmatch(r"(?:season|s) *\d+", candidate):
+                name = candidate
+                break
+    if name:
+        return name, int(match[1]), int(match[2])
+    return None
+
+
+def _unique(matches):
     return matches[0] if len(matches) == 1 else None
 
 
-def player_args(path, subs):
-    directory = resume_dir(path)
-    directory.mkdir(parents=True, exist_ok=True)
+def series_files(root, title, year):
+    """Index the whole show once, preferring exact year matches for remakes."""
+    target = _normalize(title)
+    dated = f"{target} {year}" if year.isdigit() else None
+    groups = {}
+    for item in local_entries(root, positions=False):
+        key = _identity(root, item.path)
+        if key and key[0] in (target, dated):
+            name, season, number = key
+            groups.setdefault((season, number), {}).setdefault(name, []).append(item.path)
+    return {key: _unique(options.get(dated) or options[target]) for key, options in groups.items()}
+
+
+def guide(root, series, feed):
+    files = series_files(root, series.query, series.year)
+    rows = []
+    for title, date, rating, duration, code in feed:
+        match = EPISODE.fullmatch(code)
+        if not match:
+            continue
+        path = files.get((int(match[1]), int(match[2])))
+        if path:
+            _, seconds = progress(path)
+            duration = "↻ " + fmt_dur(seconds) if seconds else "Local"
+        rows.append(Entry(title, date, rating, duration, series.query, path=path))
+    return rows
+
+
+def match_local(root, title, year="", episode=""):
+    target = _normalize(title)
+    if not target:
+        return None
+    if episode:
+        match = EPISODE.fullmatch(episode)
+        if match:
+            return series_files(root, title, year).get((int(match[1]), int(match[2])))
+        return None
+    matches, dated = [], []
+    for item in local_entries(root, positions=False):
+        name = _normalize(item.path.stem)
+        if year.isdigit() and name == target + " " + year:
+            dated.append(item.path)
+        elif name == target:
+            matches.append(item.path)
+    return _unique(dated or matches)
+
+
+def season_files(root, first):
+    """Keep a contiguous run in one directory, even from a filtered view."""
+    identity = _identity(root, first)
+    if not identity:
+        return [first]
+    show, season, number = identity
+    candidates = {}
+    for item in local_entries(first.parent, positions=False, recursive=False):
+        key = _identity(root, item.path)
+        if key and key[:2] == (show, season) and key[2] > number:
+            candidates.setdefault(key[2], []).append(item.path)
+    paths = [first]
+    while len(candidates.get(number + 1, [])) == 1:
+        number += 1
+        paths.append(candidates[number][0])
+    return paths
+
+
+def player_args(path, subs, following=()):
     args = ["--no-terminal", "--resume-playback=yes", "--save-position-on-quit=yes",
-            f"--watch-later-dir={directory}", "--watch-later-options=start", "--sub-auto=fuzzy"]
+            "--watch-later-options=start", "--sub-auto=fuzzy"]
     if subs == "Off":
         args.append("--sid=no")
     elif SUBS.get(subs):
         args.append("--slang=" + SUBS[subs])
-    return [*args, "--", str(path)]
+    for item in (path, *following):
+        directory = resume_dir(item)
+        directory.mkdir(parents=True, exist_ok=True)
+        option = f"--watch-later-dir={directory}"
+        if not following:
+            return [*args, option, "--", str(item)]
+        # mpv file-local options give every playlist entry its own resume file.
+        args.extend(["--{", option, str(item.absolute()), "--}"])
+    return args
 
 
 def helper_args(helper, title, quality, subs, download=False):

@@ -202,7 +202,7 @@ Screen.slim #np-controls { overflow-x: auto; }
     background: $ss-amber; color: $ss-black;
 }
 
-#movie-back { display: none; }
+#movie-back, #movie-season { display: none; }
 #tab-movies .toolbar { overflow-x: auto; }
 #tab-movies .toolbar Input { min-width: 18; }
 #tab-movies Button { min-width: 3; padding: 0 1; }
