@@ -15,7 +15,8 @@ def locate(tool):
     roots = [Path(os.environ[key]) for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")
              if os.environ.get(key)]
     for root in roots:
-        for folder in ("MPV Player", "mpv", "ffmpeg/bin", "deno", "Microsoft/WinGet/Links"):
+        for folder in ("MPV Player", "mpv", "ffmpeg/bin", "deno", "Microsoft/WinGet/Links", "Programs/mpv",
+                       "Programs/MPV Player", "Programs/ffmpeg/bin", "Programs/deno"):
             path = root / folder / exe
             if path.is_file():
                 return path
@@ -36,6 +37,11 @@ def configure(install=False):
             path = locate(tool)
             if not path:
                 print(f"{tool}.exe still missing after WinGet ({result.returncode}). Check {package}.")
+        if not path and install and not shutil.which("winget") and shutil.which("choco"):
+            subprocess.run(["choco", "install", tool, "-y"])
+            path = locate(tool)
+        if not path and install:
+            print(f"Missing {tool}. Install {package} with WinGet or add {tool}.exe to PATH.")
         if path and not shutil.which(tool + ".exe"):
             os.environ["PATH"] = str(path.parent) + os.pathsep + os.environ.get("PATH", "")
 

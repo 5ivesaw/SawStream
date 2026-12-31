@@ -12,11 +12,13 @@ An offline-first terminal player for music, video, radio and your local media li
 
 Select a track with the arrow keys. **Enter** plays one track. **Shift+Enter** queues the home list and starts at your selection. Press **/** to search or paste a link. The quick access panel opens radio, favorites, offline files and the last queue you saved.
 
-![Playback view in Kitty with sample track metadata and the built-in sunset cover](docs/player.png)
+![Playback view with a local audio check and Unicode animation](docs/player.png)
 
 Click the progress bar to seek, or adjust the volume in the mixer. The playback strip stays available while you browse other tabs. **F1** returns to the current track. Use **v** for the compact player and **?** for shortcuts.
 
-The layout adjusts to the terminal. In [Kitty 0.28 or newer](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders) with true color, the home screen plays the original 1032 × 367 GIF with its 30 ms frame timing. The terminal handles playback and scales it to fit the panel. Other terminals, SSH, and multiplexers use a Unicode braille animation. Set `SAWSTREAM_GRAPHICS=text` to force that renderer. Very small windows prioritize search and the track list.
+The animation is made of Unicode braille characters on every platform. Each terminal cell holds eight dots. Use a font with braille coverage and a wide terminal for more detail. At 124 columns and 18 rows or larger, the full deck keeps the animation beside playback controls. Smaller layouts prioritize controls.
+
+SawStream reads short-term loudness from mpv. Sudden increases trigger a wide color sweep and a brief speed boost. Pausing freezes the animation, and seeking resets its timing. If the audio filter is unavailable, motion still follows the playback clock.
 
 To use a custom animation, save a GIF as `~/.config/sawstream/home.gif` (Windows `$HOME\.config\sawstream\home.gif`) and restart. Overrides use the text renderer with up to 80 frames, 12 MB and two megapixels per frame. Live service checks are in **8 Mirrors**.
 
@@ -41,13 +43,14 @@ SawStream/
 │   ├── app.py        # Textual TUI, live equalizer, keybindings & deck controls
 │   ├── deck.py       # Wordmark, timeline and volume controls
 │   ├── scene.py      # Home animation and local GIF reader
-│   ├── home.gif      # Original animation
-│   ├── kitty.py      # Native terminal graphics and playback
+│   ├── animation.dat # Packed animation samples
+│   ├── pulse.py      # Track timing and loudness response
 │   ├── player.tcss   # Responsive layouts, colors and focus states
 │   ├── engine.py     # Persistent mpv IPC, media events, and atomic recording
 │   ├── mirrors.py    # Search, media catalogs, and mirror health checks
 │   ├── artwork.py    # In-memory Pillow 24-bit Truecolor half-block (▀) renderer + disk cache
 │   └── storage.py    # Offline-first file lookup, atomic partial commits, settings & favorites
+├── install.ps1
 ├── install.sh
 ├── pyproject.toml
 └── requirements.txt
@@ -60,15 +63,25 @@ SawStream/
 [Latest release](https://github.com/5ivesaw/SawStream/releases/latest) · [All versions](https://github.com/5ivesaw/SawStream/releases)
 
 
-Close SawStream first. These commands require Python 3.10+ with virtual environment support. They run [install.py](install.py) from main, install the latest code, check playback tools and launch the repaired copy.
+Close SawStream first. These commands run the linked installers from main. They build a fresh environment, check the player with a silent local file and launch the installed copy.
 
-**Windows PowerShell**
+**Windows 10 or 11 x64** · [PowerShell installer](install.ps1)
 
 ```powershell
-python -I -c "import urllib.request as u; exec(u.urlopen('https://raw.githubusercontent.com/5ivesaw/SawStream/main/install.py').read())" --repair --launch
+irm https://raw.githubusercontent.com/5ivesaw/SawStream/main/install.ps1 | iex
 ```
 
-**Linux and macOS**
+The installer finds 64-bit Python or installs a signed Python build for your account. Use Windows Terminal for Unicode support. Setup logs are in `%LOCALAPPDATA%\SawStream\setup.log`.
+
+**Linux** · [Bash installer](install.sh)
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/5ivesaw/SawStream/main/install.sh)"
+```
+
+Setup logs are in `~/.local/share/sawstream/setup.log`. Python 3.10+ with venv is required. The script can install Python on apt, dnf and pacman systems.
+
+**macOS or manual repair** · [Python installer](install.py)
 
 ```sh
 python3 -I -c "import urllib.request as u; exec(u.urlopen('https://raw.githubusercontent.com/5ivesaw/SawStream/main/install.py').read())" --repair --launch

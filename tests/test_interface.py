@@ -9,7 +9,7 @@ from sawstream.app import SawStreamApp
 from sawstream.artwork import idle_artwork
 from sawstream.deck import banner
 from sawstream.scene import HomeAnimation, _center, fit, SIZE
-from sawstream.kitty import placeholders
+from textual.strip import Strip
 from sawstream.storage import DEFAULT_SETTINGS
 
 
@@ -20,7 +20,7 @@ class ArtworkTests(unittest.TestCase):
         lines = idle_artwork().plain.splitlines()
         self.assertEqual([cell_len(line) for line in lines], [22] * 9)
         for grid, cols, rows in (((46, 8), 49, 9), ((28, 5), 31, 7)):
-            frame = _center(placeholders(509, *grid), cols, rows)
+            frame = _center([Strip.blank(grid[0])] * grid[1], cols, rows)
             self.assertEqual([line.cell_length for line in frame], [cols] * rows)
 
 

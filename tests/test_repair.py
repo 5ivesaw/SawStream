@@ -6,7 +6,7 @@ from unittest.mock import patch, Mock
 
 from PIL import Image
 
-from sawstream import kitty, mirrors, wintools, scene
+from sawstream import mirrors, wintools, scene
 
 
 class RepairTests(unittest.TestCase):
@@ -58,29 +58,38 @@ class RepairTests(unittest.TestCase):
             self.assertEqual(locate.call_count, 4)
             self.assertIn("MPV Player", os.environ["PATH"])
 
-    def test_native_animation_matches_gif(self):
-        import base64
-        import zlib
-        count = 0
-        for frame, duration in scene._frames(scene.SOURCE):
-            self.assertEqual(frame.size, scene.SIZE)
-            self.assertEqual(duration, 30)
-            if count in (0, 1, 54):
-                code = kitty.upload(234, frame, count == 0, duration)
-                chunks = [chunk.split(";")[1] for chunk in code.split("\033\\") if ";" in chunk]
-                self.assertTrue(all(len(chunk) <= 4096 for chunk in chunks))
-                rgb = zlib.decompress(base64.b64decode("".join(chunks)))
-                self.assertTrue(rgb == frame.convert("RGB").tobytes())
-                self.assertIn("z=30", code)
-            count += 1
-        self.assertEqual(count, 55)
+    def test_unicode_animation(self):
+        frames = list(scene._frames(scene.SOURCE))
+        self.assertEqual(len(frames), 54)
+        self.assertEqual(sum(t for _, t in frames), 900)
+        samples = set()
+        for frame, _ in frames:
+            rows = scene._braille(frame, 49, 9)
+            self.assertEqual([row.cell_length for row in rows], [49] * 9)
+            text = "".join(row.text for row in rows)
+            self.assertTrue(all(c == " " or 0x2800 <= ord(c) <= 0x28ff for c in text))
+            samples.add(text)
+        self.assertGreater(len(samples), 45)
+
+    def test_reactive_motion(self):
+        from sawstream.pulse import Pulse
+        pulse = Pulse()
+        state = dict(token=1, pos=0, meter={"lavfi.astats.Overall.RMS_level": "-15"})
+        self.assertFalse(pulse.sample(state)[1])
+        state["pos"] = .34
+        motion = pulse.sample(state)
+        self.assertTrue(motion[1])
+        self.assertGreater(motion[0], .34)
+        self.assertEqual(pulse.sample(dict(state, paused=True)), motion)
+        self.assertFalse(pulse.sample(dict(state, muted=True))[1])
+        self.assertEqual(pulse.sample(dict(state, seek_seq=2)), (.34, False))
 
     def test_fit_preserves_aspect_and_bounds(self):
         for w, h in ((23, 5), (48, 10), (115, 20), (230, 38)):
             for aspect in (1.7, 2.0, 2.4):
                 cols, rows = scene.fit(w, h, scene.SIZE, aspect)
                 self.assertTrue(0 < cols <= w and 0 < rows <= h)
-                self.assertAlmostEqual(cols / aspect * 367 / 1032, rows, delta=.51)
+                self.assertAlmostEqual(cols / aspect * 78 / 220, rows, delta=.51)
 
     def test_local_gif_frames(self):
         with TemporaryDirectory() as directory:

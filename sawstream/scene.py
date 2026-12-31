@@ -1,13 +1,13 @@
-"""Aspect-correct home GIF. Native Kitty playback and a portable text renderer."""
+"""Portable Unicode animation. Each character carries a 2 by 4 dot pattern."""
 
 import asyncio
 from bisect import bisect_right
 from functools import lru_cache
 from pathlib import Path
-from secrets import randbelow
+import zlib
 from time import monotonic
 
-from PIL import Image
+from PIL import Image, ImageChops
 from rich.segment import Segment
 from rich.style import Style
 from textual import work
@@ -15,11 +15,11 @@ from textual.geometry import Region
 from textual.strip import Strip
 from textual.widget import Widget
 
-from sawstream import kitty
+from sawstream.pulse import Pulse
 from sawstream.storage import CONFIG_DIR
 
-SOURCE = Path(__file__).with_name("home.gif")
-SIZE = (1032, 367)
+SOURCE = Path(__file__).with_name("animation.dat")
+SIZE = (220, 78)
 BLANK = Style(bgcolor="#080b0e")
 DOTS = (1, 8, 2, 16, 4, 32, 64, 128)
 
@@ -45,6 +45,21 @@ def fit(width, height, size, aspect):
 
 
 def _frames(path):
+    if path == SOURCE:
+        # Original packed RGB deltas from nahieee_ascii.py, never executable.
+        data = zlib.decompress(path.read_bytes())
+        size = SIZE[0] * SIZE[1] * 3
+        previous = Image.new("RGB", SIZE)
+        frames = []
+        for i in range(18):
+            delta = Image.frombytes("RGB", SIZE, data[i * size:(i + 1) * size])
+            previous = ImageChops.add_modulo(previous, delta)
+            frames.append(previous)
+        for i, frame in enumerate(frames):
+            yield frame, 17
+            yield Image.blend(frame, frames[(i + 1) % 18], 1 / 3), 16
+            yield Image.blend(frame, frames[(i + 1) % 18], 2 / 3), 17
+        return
     with Image.open(path, formats=["GIF"]) as image:
         if path.stat().st_size > 12_000_000 or image.width * image.height > 2_000_000:
             raise ValueError("Home GIF exceeds size limits")
@@ -56,29 +71,35 @@ def _frames(path):
             yield image, min(10000, max(16, image.info.get("duration", 100)))
 
 
-@lru_cache(maxsize=32)
-def _ink(level):
+@lru_cache(maxsize=128)
+def _ink(level, accent):
+    if accent:
+        return Style(color=f"#{level:02x}{int(level*.42):02x}{int(level*.25):02x}", bgcolor="#080b0e")
     return Style(color=f"#{level:02x}{level:02x}{level:02x}", bgcolor="#080b0e")
 
 
 def _braille(frame, width, height):
-    # Eight independent dots per cell. Compensate for thin strokes in the
-    # source being averaged with the dark background during downsampling.
-    sample = frame.convert("L").resize((width * 2, height * 4), Image.Resampling.LANCZOS)
+    rgb = frame.convert("RGB")
+    sample = rgb.convert("L").resize((width * 2, height * 4), Image.Resampling.LANCZOS)
     pixels = sample.tobytes()
+    red, _, blue = rgb.split()
+    mask = ImageChops.subtract(red, blue).resize((14, 6), Image.Resampling.BOX)
+    warm = mask.resize((width, height)).tobytes()
     stride = width * 2
     offsets = [(i // 2) * stride + i % 2 for i in range(8)]
     rows = []
+    # Ordered thresholds retain texture in solids and contours on dark edges.
+    thresholds = (24, 144, 192, 72, 112, 208, 168, 48)
     for y in range(height):
         segments = []
         for x in range(width):
             start = y * 4 * stride + x * 2
             values = [pixels[start + offset] for offset in offsets]
             peak = max(values)
-            cutoff = max(15, peak * .54)
-            bits = sum(dot for dot, value in zip(DOTS, values) if value >= cutoff)
-            level = min(255, max(0, peak - 9) * 4 + 48) | 7
-            segments.append(Segment(chr(0x2800 + bits) if bits else " ", _ink(level) if bits else BLANK))
+            bits = sum(dot for dot, value, cutoff in zip(DOTS, values, thresholds) if value >= cutoff)
+            level = min(255, peak + 32) | 15
+            style = _ink(level, warm[y * width + x] >= 12) if bits else BLANK
+            segments.append(Segment(chr(0x2800 + bits) if bits else " ", style))
         rows.append(Strip(segments, width))
     return tuple(rows)
 
@@ -95,10 +116,6 @@ def _center(lines, width, height):
 class HomeAnimation(Widget):
     def __init__(self):
         super().__init__(id="home-animation")
-        self._native = False
-        self._image_id = randbelow(0xffff00) + 256
-        self._uploaded = False
-        self._placed = None
         self._shown = False
         self._clock = None
         self._grid = None
@@ -106,69 +123,24 @@ class HomeAnimation(Widget):
         self._ends = []
         self.index = 0
         self._started = monotonic()
+        self._pulse = Pulse()
+        self._burst = False
 
     def on_mount(self):
         if self.app.is_headless:
             return
-        self._native = bool(kitty.supported() and self.app.console.color_system == "truecolor"
-                            and not (CONFIG_DIR / "home.gif").is_file())
-        if self._native:
-            self._upload()
-        else:
-            self._clock = self.set_interval(1 / 60, self.advance, pause=True)
-
-    def _send(self, options):
-        if self.app._driver:
-            self.app._driver.write(kitty.command(self._image_id, options))
-
-    @work
-    async def _upload(self):
-        # Keep both GIF decoding and compression off the input/playback loop.
-        def packets():
-            for i, (frame, duration) in enumerate(_frames(SOURCE)):
-                yield kitty.upload(self._image_id, frame, i == 0, duration)
-
-        data = packets()
-        count = 0
-        while packet := await asyncio.to_thread(next, data, None):
-            self.app._driver.write(packet)
-            count += 1
-            if count == 3 and self._shown:
-                self._send("a=a,s=2")
-            if not self._uploaded:
-                self._uploaded = True
-                self._place()
-        if self._shown:
-            self._send("a=a,s=3,v=1")
-
-    def _place(self):
-        if not self._uploaded or not self._grid or self._placed == self._grid:
-            return
-        width, height = self._grid
-        if self._placed:
-            self._send("a=d,d=i")
-        self._send(f"a=p,U=1,c={width},r={height}")
-        self._placed = self._grid
-        self._frames = [kitty.placeholders(self._image_id, width, height)]
-        self.refresh()
+        self._clock = self.set_interval(1 / 60, self.advance, pause=True)
 
     def on_show(self):
         self._shown = True
-        if self._uploaded:
-            self._send("a=a,s=3,v=1")
         if self._clock and self._ends:
             self._clock.resume()
 
     def on_hide(self):
         self._shown = False
-        if self._uploaded:
-            self._send("a=a,s=1")
+
         if self._clock:
             self._clock.pause()
-
-    def on_unmount(self):
-        if self._uploaded:
-            self._send("a=d,d=I")
 
     def on_resize(self):
         width, height = self.size
@@ -176,13 +148,11 @@ class HomeAnimation(Widget):
         # surrounding layout switches between compact and full headers.
         if width < 8 or not height:
             return
-        grid = fit(width, min(height, len(kitty.ROWS)), SIZE, cell_aspect())
+        grid = fit(width, min(height, 40), SIZE, cell_aspect())
         if grid == self._grid:
             return
         self._grid = grid
-        if self._native:
-            self._place()
-        elif self._clock:
+        if self._clock:
             self._clock.pause()
             self._ends = []
             self._decode(grid, cell_aspect())
@@ -222,9 +192,15 @@ class HomeAnimation(Widget):
     def advance(self):
         if not self._shown or not self._ends or not self.screen.is_active:
             return
-        elapsed = (monotonic() - self._started) * 1000 % self._ends[-1]
+        elapsed = monotonic() - self._started
+        state = self.app.mpv.snapshot_state() if getattr(self.app, "queue", None) else {}
+        burst = False
+        if state.get("phase") == "playing":
+            elapsed, burst = self._pulse.sample(state)
+        elapsed = elapsed * 1000 % self._ends[-1]
         index = bisect_right(self._ends, elapsed)
-        if index != self.index:
+        if index != self.index or self._burst != burst:
+            self._burst = burst
             self.index = index
             self.refresh()
 
@@ -233,5 +209,13 @@ class HomeAnimation(Widget):
         lines = self._frames[self.index] if self._frames else ()
         if not lines or width < lines[0].cell_length or height < len(lines):
             return [Strip.blank(crop.width, BLANK)] * crop.height
+        if self._burst and self._ends:
+            # Sweep a wide band over the subject without changing glyphs.
+            w = lines[0].cell_length
+            start = int((w * .48) * (self.index / len(self._ends)))
+            end = start + max(1, w // 2)
+            lines = tuple(Strip.join((line.crop(0, start),
+                          Strip([Segment(line.text[start:end], _ink(255, True))], end - start),
+                          line.crop(end, w))) for line in lines)
         rows = _center(lines, width, height)
         return [row.crop(crop.x, crop.right) for row in rows[crop.y:crop.bottom]]

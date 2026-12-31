@@ -23,13 +23,15 @@ PROPERTIES = {
     "demuxer-cache-duration": "cache",
     "audio-bitrate": "bitrate",
     "audio-codec-name": "codec",
+    "af-metadata/ss": "meter",
 }
 
 
 class HeadlessMPV:
     """Keep one IPC connection and cache the state mpv publishes on it."""
 
-    def __init__(self, initial_volume: int = 100):
+    def __init__(self, initial_volume: int = 100, *, silent_test=False):
+        self._silent_test = silent_test
         self.initial_volume = initial_volume
         self._proc = None
         self._directory = None
@@ -64,6 +66,7 @@ class HeadlessMPV:
                     "--demuxer-max-bytes=8MiB", "--demuxer-max-back-bytes=0",
                     "--ytdl=no", "--volume-max=150", f"--volume={self.initial_volume}",
                     f"--input-ipc-server={path}",
+                    *(["--ao=null"] if self._silent_test else []),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -89,6 +92,10 @@ class HeadlessMPV:
                     time.sleep(0.025)
             self._socket = sock
             threading.Thread(target=self._read, args=(sock,), daemon=True).start()
+            # Read only this player's decoded signal. Unsupported filters are
+            # optional and must never prevent loadfile or block IPC startup.
+            self._command("af", "add", "@ss:lavfi=[astats=metadata=1:reset=1:"
+                          "measure_perchannel=none:measure_overall=RMS_level]", wait=False)
             for index, prop in enumerate(PROPERTIES, 1):
                 self._command("observe_property", index, prop, wait=False)
         except BaseException:
@@ -182,7 +189,7 @@ class HeadlessMPV:
             with self._state_lock:
                 self._entry = None
                 self._state.update(
-                    token=token, phase="loading", pos=0, pos_ts=time.monotonic(),
+                    token=token, phase="loading", meter=None, pos=0, pos_ts=time.monotonic(),
                     dur=0, tags=None, error=None, seek_seq=self._state.get("seek_seq", 0) + 1,
                 )
                 self._media = (partial_path, final_path) if partial_path else None

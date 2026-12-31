@@ -109,6 +109,7 @@ def install(source, repair):
         if WINDOWS:
             run(python, "-I", "-m", "sawstream.wintools")
         run(python, "-I", "-m", "sawstream", "--doctor")
+        run(python, "-I", "-m", "sawstream.selftest")
         launchers(scripts)
     except BaseException:
         if backup:

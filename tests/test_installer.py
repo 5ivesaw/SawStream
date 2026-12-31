@@ -35,4 +35,5 @@ class InstallerTests(unittest.TestCase):
             with patch.object(install, "run") as run, patch.object(install, "launchers"):
                 install.install(["unused"], repair=False)
             self.assertIn("venv", run.call_args_list[0].args)
-            self.assertIn("--doctor", run.call_args_list[-1].args)
+            self.assertIn("--doctor", run.call_args_list[-2].args)
+            self.assertIn("sawstream.selftest", run.call_args_list[-1].args)

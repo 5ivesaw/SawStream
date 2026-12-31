@@ -52,11 +52,11 @@ jobs:
           python - <<'PY'
           import pathlib, zipfile
           with zipfile.ZipFile(next(pathlib.Path("dist").glob("*.whl"))) as wheel:
-              for name in ("app.py", "player.tcss", "scene.py", "kitty.py", "home.gif", "wintools.py", "deck.py"):
+              for name in ("app.py", "player.tcss", "scene.py", "pulse.py", "selftest.py", "animation.dat", "wintools.py", "deck.py"):
                   assert wheel.read("sawstream/" + name) == pathlib.Path("sawstream", name).read_bytes()
           PY
-          cp install.py docs/deck.png docs/player.png dist/
-          (cd dist && sha256sum *.whl *.tar.gz *.png install.py > SHA256SUMS)
+          cp install.py install.ps1 install.sh docs/deck.png docs/player.png dist/
+          (cd dist && sha256sum *.whl *.tar.gz *.png install.py install.ps1 install.sh > SHA256SUMS)
       - name: Publish GitHub release
         if: steps.version.outputs.tag != ''
         env:

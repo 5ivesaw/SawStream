@@ -248,33 +248,33 @@ class SawStreamApp(App):
                             yield Static("❯", id="prompt")
                             yield Input(placeholder="Search music or paste a link", id="home-input")
                             yield Static("/", id="search-key")
+                    with Horizontal(id="np-top"):
+                        with Horizontal(id="record", classes="panel"):
+                            yield Static(idle_artwork(), id="np-thumb", markup=False)
+                            with Vertical(id="np-meta-box"):
+                                yield Static("Ready to play", id="np-title", markup=False)
+                                yield Static(id="np-author", markup=False)
+                                yield Static(id="np-tech", markup=False)
+                                with Horizontal(id="timeline"):
+                                    yield Meter(id="np-progress")
+                                    yield Static("0:00 / —", id="np-time", markup=False)
+                                with Horizontal(id="np-controls"):
+                                    yield Button("◀ Prev", id="ctl-prev")
+                                    yield Button("Play", id="ctl-pause", classes="primary")
+                                    yield Button("Next ▶", id="ctl-next")
+                                    yield Button("♥ Like", id="ctl-fav")
+                                    yield Button("Compact", id="ctl-minimal")
+                        with Vertical(id="mixer", classes="panel rail"):
+                            yield Static(id="volume-info")
+                            yield Meter(id="volume-meter", total=150)
+                            with Horizontal(id="volume-controls"):
+                                yield Button("−", id="vol-down")
+                                yield Button("Mute", id="vol-mute")
+                                yield Button("+", id="vol-up")
+                            yield Button(self._rep_lbl(), id="ctl-repeat")
+                            yield Button(self._lbl("auto_save_music", "Save"), id="ctl-save-music",
+                                         classes="on" if self.settings["auto_save_music"] else "")
                     yield HomeAnimation()
-                with Horizontal(id="np-top"):
-                    with Horizontal(id="record", classes="panel"):
-                        yield Static(idle_artwork(), id="np-thumb", markup=False)
-                        with Vertical(id="np-meta-box"):
-                            yield Static("Ready to play", id="np-title", markup=False)
-                            yield Static(id="np-author", markup=False)
-                            yield Static(id="np-tech", markup=False)
-                            with Horizontal(id="timeline"):
-                                yield Meter(id="np-progress")
-                                yield Static("0:00 / —", id="np-time", markup=False)
-                            with Horizontal(id="np-controls"):
-                                yield Button("◀ Prev", id="ctl-prev")
-                                yield Button("Play", id="ctl-pause", classes="primary")
-                                yield Button("Next ▶", id="ctl-next")
-                                yield Button("♥ Like", id="ctl-fav")
-                                yield Button("Compact", id="ctl-minimal")
-                    with Vertical(id="mixer", classes="panel rail"):
-                        yield Static(id="volume-info")
-                        yield Meter(id="volume-meter", total=150)
-                        with Horizontal(id="volume-controls"):
-                            yield Button("−", id="vol-down")
-                            yield Button("Mute", id="vol-mute")
-                            yield Button("+", id="vol-up")
-                        yield Button(self._rep_lbl(), id="ctl-repeat")
-                        yield Button(self._lbl("auto_save_music", "Save"), id="ctl-save-music",
-                                     classes="on" if self.settings["auto_save_music"] else "")
                 with Horizontal(id="browse"):
                     yield DataTable(id="queue-table", cursor_type="row")
                     with Vertical(id="library", classes="panel rail"):
@@ -434,10 +434,8 @@ class SawStreamApp(App):
         minimum = 5 if tiny else 8 if height < 22 else 10
         available = min(64, height // 2 - 1)
         _, rows = fit(usable - heading_width, available, SIZE, cell_aspect())
-        hero.styles.height = max(minimum, rows) if show_scene else minimum
-        animation = self.query_one(HomeAnimation)
-        animation.styles.width = max(1, usable - heading_width)
-        animation.display = show_scene
+        self._layout_animation(width, height, usable, max(minimum, rows) if show_scene else minimum,
+                               usable - heading_width, show_scene)
         self.query_one("#min-welcome", Static).update(banner(width - 4))
         self.query_one("#min-welcome").display = not self._visualizer_enabled and height >= 19
         self._update_hints()
@@ -753,12 +751,30 @@ class SawStreamApp(App):
             self._loaded_tabs.add(tid)
             self.load_movies("")
 
+    def _layout_animation(self, width, height, usable, home_height, home_width, visible):
+        self._home_layout = (width, height, usable, home_height, home_width, visible)
+        animation = self.query_one(HomeAnimation)
+        if self.queue:
+            # Reserve the transport and volume controls before fitting the GIF.
+            available = usable - (88 if width >= 98 else 58)
+            visible = height >= 18 and available >= 32
+            home_width = min(available, round(max(11, height * .42) * SIZE[0] * cell_aspect() / SIZE[1]))
+            home_height = 8 if height < 18 or width < 68 else 11
+            if visible:
+                home_height = max(11, fit(home_width, height // 2, SIZE, cell_aspect())[1])
+        self.query_one("#np-thumb").display = not (self.queue and visible) and width >= 68 and height >= 18
+        self.query_one("#hero").styles.height = home_height
+        animation.styles.width = max(1, home_width)
+        animation.display = visible
+
     def refresh_queue_table(self) -> None:
         t = self.query_one("#queue-table", DataTable)
         home = not self.queue
         pane = self.query_one("#tab-np")
         pane.set_class(home, "home")
         pane.set_class(not home, "playing")
+        if hasattr(self, "_home_layout"):
+            self._layout_animation(*self._home_layout)
         if home:
             recent = [r for r in load_history() if r.get("title") and
                       (r.get("webpage_url") or r.get("local_path"))][:30]
